@@ -1,17 +1,17 @@
-# 9d7c1b1074caba65be4365e8d6339c5b4dcfbfe8
+# 337eba9f7dea7016d17d00d670536c7f35a22916
 # Local distribution, network configuration and dependency inventory
-# 2027-01-01T04:33:37+00:00 to 2027-01-01T04:33:50+00:00
-Verified release 9d7c1b1074caba65be4365e8d6339c5b4dcfbfe8
+# 2027-01-01T12:10:46+00:00 to 2027-01-01T12:10:59+00:00
+Verified release 337eba9f7dea7016d17d00d670536c7f35a22916
 Node v24.13.0 npm 11.6.2
 120 lock records inspected
 package.json 1 files 1663 bytes, zero old renderer matches
 package-lock.json 1 files 66907 bytes, zero old renderer matches
 vite.config.js 1 files 1864 bytes, zero old renderer matches
-index.html 1 files 17248 bytes, zero old renderer matches
-src 122 files 757558 bytes, zero old renderer matches
-server 12 files 1203897 bytes, zero old renderer matches
+index.html 1 files 18984 bytes, zero old renderer matches
+src 127 files 782402 bytes, zero old renderer matches
+server 12 files 1203917 bytes, zero old renderer matches
 cloudflare 6 files 16503 bytes, zero old renderer matches
-dist 12722 files 1121518123 bytes, zero old renderer matches
+dist 12731 files 1121970709 bytes, zero old renderer matches
 Compressed mesh decoder assets 2
 Installed dependency tree clear
 Distribution contains the five pages, camera code and notices
