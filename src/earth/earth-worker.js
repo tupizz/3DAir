@@ -5,7 +5,9 @@ import {loadCargo} from './cargo.js'
 import {meshGrid,sampleTile,renderedHeight} from './topography.js'
 import {canopies,landForTile,readCanopy} from './canopy.js'
 import {footprints,extrude} from './buildings.js'
+import {loadMesh,recordMesh} from './mesh-trial.js'
 
+const backend=import.meta.env.MESH_TRIAL?loadMesh():null
 const pool=new HeightPool()
 const jobs=new Map()
 async function sample({lat,lon},signal){
@@ -27,7 +29,13 @@ async function build(kind,tile,signal){
    const {lat,lon}=unproject({x:x+u,y:y+v,z})
    return height(u,v)+meanSeaLevel(lat,lon)
   }
-  if(!trees)return extrude(tile,data,ground)
+  if(!trees){
+   const mesh=backend?await backend:null
+   signal.throwIfAborted()
+   const result=extrude(tile,data,ground,mesh)
+   if(mesh)recordMesh(mesh,result,tile,data,ground,import.meta.env.MESH_TRIAL==='verify')
+   return result
+  }
   const land=await landForTile(tile)
   signal.throwIfAborted()
   return canopies(tile,data,ground,land)

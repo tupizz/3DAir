@@ -59,7 +59,8 @@ function groupedParts(layer){
  return primary.concat(rest)
 }
 
-export function extrude(tile,layers,height){
+export function extrude(tile,layers,height,mesh){
+ mesh?.reset()
  const {x,y,z,width}=tile
  const mid=unproject({x:x+.5,y:y+.5,z})
  const center=ecef(mid.lat,mid.lon)
@@ -125,6 +126,14 @@ export function extrude(tile,layers,height){
     const floorScale=3.2/profile.floor
     const upper=8+(eave-ground-shape.bottom)*floorScale
     const lower=8+Math.max(-7,(bottom-ground-shape.bottom)*floorScale)
+    if(pitched){
+     roofs++
+     if(pitched.inferred)inferredRoofs++
+    }
+    if(mesh){
+     mesh.add(paths,triangles,pitched,area,eave,bottom,upper,lower,floorScale,top,front,roof,style)
+     continue
+    }
     for(const path of paths)for(let i=0;i<path.length;i++){
      const v=path[i],rise=pitched?.heights?.[i]??0
      project(v,eave+rise,eave+rise-bottom)
@@ -132,10 +141,6 @@ export function extrude(tile,layers,height){
     }
     // XYZ y increases south, so reverse planar roof winding.
     const face=(a,b,c)=>indices.push(start+a,start+c,start+b)
-    if(pitched){
-     roofs++
-     if(pitched.inferred)inferredRoofs++
-    }
     if(pitched?.heights){
      for(let i=0;i<outer.length;i++){
       const v=outer[i]
@@ -176,6 +181,7 @@ export function extrude(tile,layers,height){
    }
   }
  }
+ if(mesh)return {center,count,estimated,roofs,inferredRoofs,reflective,...mesh.finish(tile,center)}
  return {center,count,estimated,roofs,inferredRoofs,reflective,positions:new Float32Array(positions),uv:new Float32Array(uv),
   wall:new Float32Array(wall),color:new Uint8Array(color),indices:new Uint32Array(indices)}
 }

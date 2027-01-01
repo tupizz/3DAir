@@ -1,7 +1,7 @@
 // A separate loopback-only production build. Normal builds and their
 // workers have neither these hooks nor a dependency on this tool.
 import {execFileSync} from 'node:child_process'
-import {existsSync,mkdirSync,mkdtempSync,readdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs'
+import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs'
 import {cpus,loadavg,platform,release,totalmem} from 'node:os'
 import {resolve} from 'node:path'
 import {chromium} from 'playwright'
@@ -19,6 +19,7 @@ const flights={
 const args=process.argv.slice(2)
 const [city='manhattan',resolution='1080p',label='open']=args.filter(a=>!a.startsWith('--'))
 const profile=args.includes('--profile'),globe=!args.includes('--hidden')
+const trial=args.includes('--verify-mesh')?'verify':args.includes('--wasm')?'rust':false
 const repeat=Number(args.find(a=>a.startsWith('--repeat='))?.split('=')[1]??1)
 const viewport={width:1536,height:864}
 if(!Object.hasOwn(flights,city)||!['1080p','4k'].includes(resolution)||!/^[\w-]+$/.test(label)||![1,2,3].includes(repeat)){
@@ -30,6 +31,7 @@ const host='127.0.0.1'
 const query='?replay='+flights[city]+'&pause=1&sun=day&weather=off&engine=open&terrain=terrain&resolution='+resolution
 const common={configFile:false,envFile:false,logLevel:'error',publicDir:false}
 const {define}=config({mode:'production'})
+define['import.meta.env.MESH_TRIAL']=JSON.stringify(trial)
 mkdirSync(out,{recursive:true})
 mkdirSync('.local',{recursive:true})
 const outDir=mkdtempSync(resolve('.local/scenery-'))
@@ -45,6 +47,7 @@ async function prepare(){
   worker:{plugins:()=>profile?[profileWorker()]:[]}
  })
  for(const file of readdirSync('public'))symlinkSync(resolve('public',file),resolve(outDir,file))
+ if(trial)copyFileSync(process.env.MESH_WASM,resolve(outDir,'building-mesh.wasm'))
  return preview({...common,build:{outDir},preview:{host,port:0,strictPort:true},
   plugins:[trafficPlugin({CESIUM_PREVIEW:'off',MODEL_REQUESTS_DB:':memory:'})]})
 }
@@ -101,7 +104,7 @@ async function trace(page,entry,file){
 async function run(origin,index){
  const file=resolve(out,[label,city,resolution,globe?'on':'off',index].join('-'))
  if(existsSync(file+'.json'))throw Error('Choose a fresh label')
- const result={revision,city,query,profile,globe,viewport,dpr:1,platform:platform(),os:release(),
+ const result={revision,city,query,profile,trial,globe,viewport,dpr:1,platform:platform(),os:release(),
   cpu:cpus()[0].model,memory:totalmem(),start:sample(),errors:0,unexpected:0,phases:{}}
  const browser=await chromium.launch({executablePath,headless:true,args:[
   '--enable-gpu','--mute-audio','--disable-background-networking',
@@ -132,6 +135,13 @@ async function run(origin,index){
    (globe&&(!entry.globe||entry.radius!==1))||entry.buffer.join()!==(resolution==='4k'?'3840,2160':'1920,1080')||
    /swiftshader|llvmpipe|software rasterizer/i.test(entry.renderer))throw Error('Invalid initial view')
   if(profile)result.profileTimes=await trace(page,entry,file)
+  if(trial){
+   const worker=page.workers().find(w=>w.url().includes('earth-worker'))
+   const stats=result.mesh=await worker.evaluate(()=>self.meshTrial)
+   if(!stats?.bytes||stats.errors||stats.parts<entry.buildings||trial==='verify'&&stats.verified!==stats.cells){
+    throw Error('The Wasm trial did not produce matching geometry')
+   }
+  }
   if(!args.includes('--entry')){
    await page.keyboard.press('t')
    await page.waitForFunction(()=>airQA.world.activity?.main.size)

@@ -86,6 +86,7 @@ function workerProbe(Layer,Feature){
   const reads=[]
   for(const e of performance.getEntriesByType('resource')){
    const {hostname:h,pathname:p}=new URL(e.name)
+   if(p==='/building-mesh.wasm')continue
    const kind=h.startsWith('overturemaps-')?'buildings':p==='/api/canopy'?'canopy':
     h==='tiles.mapterhorn.com'&&!p.startsWith('/imagery/')?'heights':
     p.startsWith('/data/shore/')?'coast':'imagery'
