@@ -9,7 +9,8 @@ function slopes(array){
 }
 
 export class Resources{
- constructor(device,stats,filter){
+ constructor(device,stats,filter,timer){
+  this.timer=timer
   this.device=device
   this.stats=stats
   this.cache=new Map()
@@ -82,13 +83,15 @@ export class Resources{
  }
  mipmaps(encoder,texture){
   const device=this.device
+  const writes=this.timer?.begin('imagery',texture.mipLevelCount-1)
   let from=texture.createView({baseMipLevel:0,mipLevelCount:1})
   for(let i=1;i<texture.mipLevelCount;i++){
    const to=texture.createView({baseMipLevel:i,mipLevelCount:1})
    const group=device.createBindGroup({layout:this.filter.getBindGroupLayout(0),entries:[
     {binding:0,resource:this.linear},{binding:1,resource:from}
    ]})
-   const pass=encoder.beginRenderPass({colorAttachments:[{view:to,loadOp:'clear',storeOp:'store'}]})
+   const timestampWrites=this.timer?.level(writes,i-1)
+   const pass=encoder.beginRenderPass({timestampWrites,colorAttachments:[{view:to,loadOp:'clear',storeOp:'store'}]})
    pass.setPipeline(this.filter)
    pass.setBindGroup(0,group)
    pass.draw(3)
@@ -96,6 +99,7 @@ export class Resources{
    from=to
    this.stats.mipmapDraws++
   }
+  this.timer?.end(encoder,writes)
  }
  imagery(source,encoder,schedule){
   if(this.cache.has(source))return this.cache.get(source)
@@ -113,7 +117,10 @@ export class Resources{
    if(at+n===total){
     const commands=encoder??this.device.createCommandEncoder()
     this.mipmaps(commands,texture)
-    if(!encoder)this.device.queue.submit([commands.finish()])
+    if(!encoder){
+     this.device.queue.submit([commands.finish()])
+     this.timer?.submitted(commands)
+    }
    }
   }
   if(schedule)schedule({size:total,alignment,write})

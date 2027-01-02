@@ -112,7 +112,7 @@ class GroundRenderer{
   const encoder=this.device.createCommandEncoder()
   this.main.record(encoder,this.context.getCurrentTexture().createView(),scene,view,sun)
   this.device.queue.submit([encoder.finish()])
-  this.timer?.submitted()
+  this.timer?.submitted(encoder)
  }
  draw(surface,view){
   if(!view)return

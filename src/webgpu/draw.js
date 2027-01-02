@@ -137,7 +137,7 @@ export class ViewPass{
 export function createBackend(device,format,programs,core){
  const stats={buffers:0,textures:0,uploaded:0,writes:0,patchBytes:0,uploadFrames:0,maxTransfer:0,
   uniformBytes:0,residentBytes:0,peakBytes:0,mipmapDraws:0,draws:0}
- const resources=new Resources(device,stats,programs.downsample)
  const timer=device.features.has('timestamp-query')?new PassTimes(device,stats):null
+ const resources=new Resources(device,stats,programs.downsample,timer)
  return {device,core,format,programs,resources,stats,timer}
 }
