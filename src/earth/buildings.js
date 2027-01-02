@@ -17,7 +17,9 @@ export function buildingSource(url,read=fetch,transfer=()=>{}){
    if(length>12*1024*1024)throw Error('Building tile too large')
    const range='bytes='+offset+'-'+(offset+length-1)
    const timeout=AbortSignal.timeout(12000)
-   const r=await read(url,{headers:{range},signal:signal?AbortSignal.any([signal,timeout]):timeout})
+   // Chromium can queue disjoint ranges behind one HTTP cache entry.
+   // PMTiles still shares the index and the surface keeps resident cells.
+   const r=await read(url,{cache:'no-store',headers:{range},signal:signal?AbortSignal.any([signal,timeout]):timeout})
    if(r.status!==206){await r.body?.cancel();throw Error('Expected a building tile range')}
    const data=await r.arrayBuffer()
    if(data.byteLength!==length)throw Error('Incomplete building tile')

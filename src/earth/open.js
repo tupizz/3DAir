@@ -108,7 +108,7 @@ export class OpenSurface{
    }
   })
   this.land=makeStore('ground',limit)
-  this.city=makeStore('buildings',3)
+  this.city=makeStore('buildings',6)
   this.trees=makeStore('canopy',2)
  }
  sample({lat,lon}){
