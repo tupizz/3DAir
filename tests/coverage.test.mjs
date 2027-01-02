@@ -30,6 +30,30 @@ test('the visible cone selects the right side of a city and wraps at the date li
  assert.ok(wrap.leaves.every(t=>t.x>=0&&t.x<2**t.z))
 })
 
+test('a close view keeps distinct tiles across hemispheres and reuses the same parents',()=>{
+ const coverage=new Coverage()
+ const lat=40.71
+ function find(lon,level){
+  const args=camera(lat,lon,150,0,89,12)
+  const plan=coverage.select({...args,minZoom:level,maxZoom:()=>level})
+  const point=project(lat,lon,level)
+  const tile=plan.leaves.find(t=>t.x===Math.floor(point.x)&&t.y===Math.floor(point.y))
+  assert.ok(tile)
+  for(let t=tile;t;t=t.parent){
+   const {x,y}=project(lat,lon,t.z)
+   assert.equal(t.id,[t.z,Math.floor(x),Math.floor(y)].join('/'))
+  }
+  return tile
+ }
+ // The paths differ in a high bit that a 32-bit key would lose at z18.
+ const west=find(-74.15,18)
+ const east=find(105.85,18)
+ assert.notEqual(west,east)
+ assert.equal(find(-74.15,17),west.parent)
+ assert.equal(find(105.85,18),east)
+ assert.equal(find(-74.15,18),west)
+})
+
 test('close zoom, cruise and high latitudes bound demand without gaps at screen sample points',()=>{
  const coverage=new Coverage()
  for(const [lat,lon,h,fov] of [[40,-74,150,2],[39,-106,9700,33],[78,20,2600,40],[-23,-46,1300,33]]){

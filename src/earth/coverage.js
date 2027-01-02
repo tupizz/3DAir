@@ -29,8 +29,11 @@ export class Coverage{
   const resolution=height/(2*tangent)
   const delta=new Vector3(),box=new Sphere()
   const stamp=++this.frame
-  const visit=(x,y,z,parent,survey)=>{
-   const id=z+'/'+x+'/'+y
+  // Start at 1 and append a base-four digit per child. The leading 1
+  // keeps levels distinct. JS numbers are exact through z26 (imagery
+  // stops at z18). Build the public XYZ string only when creating a tile.
+  const visit=(x,y,z,path,parent,survey)=>{
+   const id=z<=26?path:tileId({x,y,z})
    let tile=this.tiles.get(id)
    if(!tile)this.tiles.set(id,tile=describe(x,y,z,parent))
    tile.parent=parent
@@ -82,7 +85,7 @@ export class Coverage{
    if(z<minZoom||pixels>threshold&&(!probe||z<12)&&z<maxZoom(tile,pixels/threshold)){
     const children=[]
     for(let i=0;i<4;i++){
-     const child=visit(2*x+i%2,2*y+(i>>1),z+1,tile,survey)
+     const child=visit(2*x+i%2,2*y+(i>>1),z+1,4*path+i,tile,survey)
      if(child)children.push(child)
     }
     if(!children.length)return
@@ -91,7 +94,7 @@ export class Coverage{
    }else leaves.push(tile)
    return node
   }
-  const root=visit(0,0,0,null)
+  const root=visit(0,0,0,1,null)
   const roots=root?[root]:[]
   // Drop unused spatial metadata as the aircraft moves. The owner keeps
   // resident identities alive long enough to measure actual reuse.
