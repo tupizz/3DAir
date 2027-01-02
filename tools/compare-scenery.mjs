@@ -239,7 +239,7 @@ export async function visit(browser,origin,job){
 // The test build exposes the same object as the local development server.
 // Use the regular production chunks. Public inputs stay in their original
 // directory, including the fleet, instead of copying them for every test.
-export async function serve(dir){
+export async function serve(dir,cesium=false){
  process.env.AIR_WEBGPU='1'
  const {build,preview}=await import('vite')
  const options={build:{outDir:dir,copyPublicDir:false},logLevel:'error'}
@@ -249,12 +249,13 @@ export async function serve(dir){
   if(entry.isDirectory())symlinkSync(from,to,'junction')
   else copyFileSync(from,to)
  }
- return preview({...options,preview:{host:'127.0.0.1',port:5183,strictPort:true}})
+ return preview({...options,preview:{host:'127.0.0.1',port:cesium?5183:0,strictPort:true}})
 }
 
 async function compare(){
  const jobs=schedule(process.argv.slice(2))
- if(!jobs.some(j=>j.engine==='cesium'))process.env.CESIUM_PREVIEW='off'
+ const cesium=jobs.some(j=>j.engine==='cesium')
+ if(!cesium)process.env.CESIUM_PREVIEW='off'
  await compile()
  const {chromium}=await import('playwright')
  const root='.local/qa'
@@ -269,7 +270,8 @@ async function compare(){
  const results=[]
  let server
  try{
-  server=await serve(dir)
+  server=await serve(dir,cesium)
+  const origin='http://127.0.0.1:'+server.httpServer.address().port
   for(const job of jobs){
    const {round,city,resolution,globe,variant}=job
    const label=[round,city,resolution,globe?'globe':'hidden',variant].join('-')
@@ -280,7 +282,7 @@ async function compare(){
     const executablePath=process.env.BROWSER
     browser=await chromium.launch({executablePath,channel:executablePath?undefined:'chromium',headless:true,
      args:['--enable-gpu','--mute-audio',...(platform()==='darwin'?['--use-angle=metal']:[])]})
-    const result=await visit(browser,'http://127.0.0.1:5183',job)
+    const result=await visit(browser,origin,job)
     writeFileSync(file,JSON.stringify(result,null,2))
     results.push(result)
     const {entry,turn,return:back,play}=result.phases
