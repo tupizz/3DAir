@@ -6,6 +6,8 @@ import {resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {cpus,loadavg,platform,release,totalmem} from 'node:os'
 import {parseArgs} from 'node:util'
+import {paired} from './scenery-pairs.mjs'
+import {createHash} from 'node:crypto'
 import {compile} from './build-scenery.mjs'
 import {controls} from './scenery-controls.mjs'
 
@@ -147,13 +149,17 @@ function observe({globe,groundOnly}){
   const ground=w.surface?.selection.filter(t=>!t.base)??[]
   const sharp=ground.map(t=>terrain.get(t)).filter(Number.isFinite)
   const terrain95=sharp.length===ground.length?percentile(sharp,.95):null
+  const cells=w.engine==='cesium'?null:w.surface.selection.map(t=>{
+   const {x,y,z}=t.base??t
+   return [t.tree?'trees':t.base?'buildings':'ground',x,y,z].join('/')
+  }).sort()
   const stats=scene.gpu&&scene.stats
   const gpu=stats&&{
    wasmBytes:stats.wasmBytes,readMs:stats.wasmRead,compileMs:stats.wasmCompile,pipelineMs:stats.shaderSetup,
    uploadedBytes:stats.uploaded,uniformBytes:stats.uniformBytes,maxTransfer:stats.maxTransfer,
    peakBufferAndTextureBytes:stats.peakBytes,draws:stats.draws,timedPasses:stats.passes?.length
   }
-  return {engine:w.engine,elapsed:now()-start,settled:q.ready,firstAircraft:q.aircraft??null,detail95,terrain95,
+  return {cells,engine:w.engine,elapsed:now()-start,settled:q.ready,firstAircraft:q.aircraft??null,detail95,terrain95,
    aircraftBuffer:[gl.drawingBufferWidth,gl.drawingBufferHeight],
    activeGlobe:!!w.overview?.active,radius:w.overview?.radiusScale,paint:w.aircraft.painted,
    buffer:[scene.drawingBufferWidth??scene.canvas.width,scene.drawingBufferHeight??scene.canvas.height],
@@ -187,6 +193,8 @@ export async function visit(browser,origin,job){
  const record=async(name,settle=true)=>{
   if(settle)await page.waitForFunction(()=>measureFlight.ready,null,{timeout:70000})
   const p=await page.evaluate(()=>measureFlight.read())
+  if(!photo&&p.cells)p.selection=createHash('sha256').update(JSON.stringify(p.cells)).digest('hex')
+  delete p.cells
   const count=await totals()
   p.net=networkDelta(count,prior)
   prior=count
@@ -258,6 +266,7 @@ async function compare(){
  writeFileSync(resolve(out,'plan.json'),JSON.stringify({environment,jobs},null,2))
  console.log('Live diagnostics without a load filter. Globe closed. Reports in',out)
  console.log('Open draws the whole scene. WebGPU and ground draw only terrain and buildings.')
+ const results=[]
  let server
  try{
   server=await serve(dir)
@@ -273,6 +282,7 @@ async function compare(){
      args:['--enable-gpu','--mute-audio',...(platform()==='darwin'?['--use-angle=metal']:[])]})
     const result=await visit(browser,'http://127.0.0.1:5183',job)
     writeFileSync(file,JSON.stringify(result,null,2))
+    results.push(result)
     const {entry,turn,return:back,play}=result.phases
     console.table({entry,turn,back,...(play?{play}:{})},['settled','terrain95','frameMedian','frame95','peakScene','mbPerMinute'])
    }catch{
@@ -284,6 +294,19 @@ async function compare(){
  }finally{
   await server?.close()
   rmSync(dir,{recursive:true,force:true})
+  const comparisons=paired(results)
+  writeFileSync(resolve(out,'paired.json'),JSON.stringify(comparisons,null,2))
+  for(const {city,resolution,rounds,rejected,open,ground} of comparisons){
+   console.log(city,resolution,rounds.length,'complete trios. Differences are WebGPU minus control.')
+   if(rejected.length){
+    console.warn('Unmatched rounds',rejected.join(', '))
+    process.exitCode=1
+   }
+   for(const [control,stats] of Object.entries({open,ground})){
+    console.log(control,'control')
+    console.table(stats,['differences','mean','interval95'])
+   }
+  }
  }
 }
 
