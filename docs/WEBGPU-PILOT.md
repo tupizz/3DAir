@@ -101,11 +101,14 @@ Report incomplete visits and software adapters separately.
 Rust selects tiles, schedules transfers and issues indexed draws through a WebGPU bridge.
 JavaScript keeps the replay, open data worker, coverage while tiles load and browser resource handles.
 The module has no package dependencies.
-Its [GPL source](https://github.com/tupizz/3DAir/blob/abc05f798ea144575eaa2eca11d3f9de54a778f0/tools/webgpu/scenery.rs) lives on a separate branch because the current [public export](../tools/community/public-files.mjs) omits Rust files and Wasm.
-The [build tool](../tools/build-scenery.mjs) reads the pinned revision locally or retrieves that one source file and checks its SHA-256 before compilation.
-It writes the binary under `.local`.
-It does not download a prebuilt module.
+The [GPL client source](../tools/webgpu/scenery.rs) started at [abc05f7](https://github.com/tupizz/3DAir/blob/abc05f798ea144575eaa2eca11d3f9de54a778f0/tools/webgpu/scenery.rs).
+The experimental branch keeps the matching source and bridge together so changes to their shared data layout travel in one commit.
+The [public export](../tools/community/public-files.mjs) admits only that Rust path and excludes Wasm binaries.
+The [build tool](../tools/build-scenery.mjs) reads the local source and writes the binary under `.local`.
 
-If the experiment continues, review one exact path for the Rust source in the public export first.
-Then move the source beside the build tool and keep Rust optional for local comparisons.
-A release that includes the module should build it from that source with the pinned toolchain and publish the corresponding source and build instructions.
+After editing the module, run the selector and transfer tests against a fresh build.
+
+```sh
+node tools/build-scenery.mjs
+node --test tests/webgpu*.test.mjs
+```

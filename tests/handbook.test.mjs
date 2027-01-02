@@ -46,6 +46,13 @@ test('only the two share images and the public discovery files are allowed',()=>
   assert.equal(publicFile('public/'+name),false,name)
  }
 })
+test('only the source of the optional scenery module may accompany its build tool',()=>{
+ assert.ok(publicFile('tools/webgpu/scenery.rs'))
+ for(const path of ['tools/webgpu/private.rs','src/webgpu/scenery.rs','tools/webgpu/scenery.wasm',
+  'public/scenery-engine.wasm','.local/scenery-engine.wasm','tools/webgpu/../scenery.rs']){
+  assert.equal(publicFile(path),false,path)
+ }
+})
 test('private library paths, archives, authoring formats and local files are excluded',()=>{
  for(const path of ['.env.local','file.blend','docs/surprise.blend1','assets/source/test.blend',
  'public/fleet/a/122.gltf','public/models/test.blend','public/models/scene.blend.glb',

@@ -6,6 +6,7 @@ const exact = new Set([
  'assets/profiles/b712.json','assets/profiles/c68a.json','assets/aircraft-sources.json','assets/inputs.lock.json','assets/reference-index.json','assets/library.lock.json','assets/web.lock.json',
  'docs/model-gaps.csv','docs/exterior.png','docs/delta-new-york.jpg','docs/experimental.svg',
  'tests/inspect.html','src/type-data.json','src/editable-types.json','server/runways.json','tools/landing-gear-spec.json',
+ 'tools/webgpu/scenery.rs',
  'cloudflare/wrangler.jsonc','public/mark.svg','public/brand/globe.webp','public/brand/tokens.webp',
  'public/robots.txt','public/sitemap.xml','public/share/delta-manhattan.jpg','public/share/delta-manhattan-x.jpg',
  'public/fleet/credits.json','public/marks/credits.json','public/sound/sources.json',
