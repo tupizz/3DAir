@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The client holds resident imagery, survey data and WebGPU handles.
-//! This module walks the quadtree and records draws for each camera.
+//! This module walks the quadtree, budgets uploads and records draws for each camera.
 //! All calls into the host are synchronous. The host never retains a pointer.
 
 type Vec3 = [f64; 3];
@@ -50,6 +50,14 @@ struct Draw {
     instances: u32,
 }
 
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct Transfer {
+    pending: u32,
+    priority: u32,
+    alignment: u32,
+}
+
 #[link(wasm_import_module = "scene")]
 unsafe extern "C" {
     fn camera(out: *mut Camera);
@@ -60,6 +68,8 @@ unsafe extern "C" {
     fn pipeline(id: u32);
     fn bind(id: u32);
     fn draw_indexed(indices: u32, instances: u32);
+    fn jobs(out: *mut Transfer);
+    fn write(id: u32, bytes: u32);
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
@@ -191,6 +201,29 @@ pub extern "C" fn draw(count: u32, pipelines: u32) {
                 bind(id as u32);
                 draw_indexed(item.indices, item.instances);
             }
+        }
+    }
+}
+
+// The same frame budget covers both views. The host removes aborted jobs
+// between frames and only publishes a whole tile after its last write.
+#[unsafe(no_mangle)]
+pub extern "C" fn upload(count: u32, mut budget: u32) {
+    let mut tasks = vec![Transfer::default(); count as usize];
+    unsafe { jobs(tasks.as_mut_ptr()) };
+    let mut order: Vec<usize> = (0..tasks.len()).filter(|&i| tasks[i].pending > 0).collect();
+    order.sort_unstable_by_key(|&i| (tasks[i].priority, i));
+    for index in order {
+        if budget < 4 {
+            break;
+        }
+        let job = tasks[index];
+        // Buffers need four-byte alignment and external images need full rows.
+        let quantum = job.alignment.max(4);
+        let bytes = job.pending.min(budget) / quantum * quantum;
+        if bytes > 0 {
+            unsafe { write(index as u32, bytes) };
+            budget -= bytes;
         }
     }
 }
