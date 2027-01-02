@@ -67,6 +67,12 @@ The following limits reflect this viewer's cameras and data.
 3. In [one worker](../src/earth/earth-worker.js), decode current raster and vector requests and build the buffers.
    Keep vertices in metres near each tile centre.
    A single terrain sample can serve several image tiles, building foundations, trees and the clearance strip.
+   Full ground tiles send their grid size with the positions, heights and slopes.
+   The [surface](../src/earth/open.js) counts one copy of the [UV and index buffers](../src/earth/material.js) per grid size on the CPU and one on the GPU.
+   Both cameras use those buffers.
+   The last tile drawn at that size releases the GPU buffers when it leaves the cache.
+   A tile still waiting for its first draw can upload them again.
+   [Partial tiles](../src/earth/patches.js) keep their own coordinates because they use a crop of a larger image.
 4. Batch building parts by cell.
    Reuse visible survey tiles in a [roof mosaic](../src/earth/roof.js) up to 2,048 pixels wide.
    Filter repeating wall detail by its screen footprint.

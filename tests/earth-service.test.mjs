@@ -2,6 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {EarthService} from '../src/earth/service.js'
 import {OpenSurface} from '../src/earth/open.js'
+import {meshGrid} from '../src/earth/topography.js'
 import {localFrame,viewInSpace} from '../src/earth/geodesy.js'
 import {PerspectiveCamera} from 'three'
 
@@ -198,5 +199,85 @@ test('when the first image level and its detail are missing, share a lower paren
  }
  assert.ok(surface.settled&&surface.selection.every(t=>t.z>=13))
  assert.equal(surface.failed,0)
+ surface.dispose()
+})
+
+test('full tiles share one layout per resolution and surface until its last draw is retired',async()=>{
+ const service={request:async (kind,tile)=>({
+  ...meshGrid(tile,tile.z===14?48:20,()=>tile.x,()=>0,{shared:true}),
+  image:{width:256,height:256,close(){}}
+ })}
+ const surface=new OpenSurface(service),other=new OpenSurface(service)
+ const [a,b,c,d]=[1,2,3,4].map(x=>({x,y:8000,z:x===4?16:14}))
+ const {land}=surface
+ land.request([a,b,c,d])
+ other.land.request([a])
+ await turn()
+ const [first,second,hidden,distant]=[a,b,c,d].map(t=>land.get(t).mesh.geometry)
+ const separate=other.land.get(a).mesh.geometry
+ for(const g of [second,hidden]){
+  assert.ok(g.attributes.uv===first.attributes.uv)
+  assert.ok(g.index===first.index)
+  assert.notEqual(g.attributes.position,first.attributes.position)
+  assert.notEqual(g.attributes.slope,first.attributes.slope)
+ }
+ for(const g of [separate,distant]){
+  assert.notEqual(g.attributes.uv,first.attributes.uv)
+  assert.notEqual(g.index,first.index)
+ }
+ const full=meshGrid(a,48,()=>a.x,()=>0)
+ const uv=first.attributes.uv,index=first.index
+ assert.deepEqual(uv.array,full.uv)
+ assert.deepEqual(index.array,full.indices)
+ const bytes=2*(uv.array.byteLength+index.array.byteLength)
+ assert.equal(surface.memoryBytes-land.get(d).bytes-2*(distant.attributes.uv.array.byteLength+distant.index.array.byteLength),
+  3*other.memoryBytes-2*bytes)
+ other.dispose()
+ assert.equal(other.memoryBytes,0)
+ // Like WebGLGeometries, release only attributes still attached at disposal.
+ const released=[]
+ function draw(g){
+  g.attributes.position.onUploadCallback()
+  const remove=()=>{
+   released.push(g.index,g.attributes.uv)
+   g.removeEventListener('dispose',remove)
+  }
+  g.addEventListener('dispose',remove)
+ }
+ draw(first)
+ draw(second)
+ land.trim(0,new Set([b,c,d]))
+ assert.ok(!released.includes(index)&&!released.includes(uv))
+ land.trim(0,new Set([c,d]))
+ assert.ok(released.includes(index)&&released.includes(uv))
+ assert.equal(hidden.index,index)
+ assert.equal(hidden.attributes.uv,uv)
+ draw(hidden)
+ surface.releaseGraphics()
+ assert.equal(hidden.index,index)
+ assert.equal(hidden.attributes.uv,uv)
+ land.request([a,c,d])
+ await turn()
+ const restored=land.get(a).mesh.geometry
+ assert.equal(restored.index,index)
+ draw(restored)
+ released.length=0
+ land.trim(0,new Set([c,d]))
+ assert.deepEqual(released,[index,uv])
+ surface.dispose()
+ assert.equal(surface.memoryBytes,0)
+})
+
+test('a canceled ground response leaves no layout, even before the first draw',async()=>{
+ let closed=0
+ const surface=new OpenSurface({request:async (kind,tile)=>({
+  ...meshGrid(tile,20,()=>0,()=>0,{shared:true}),
+  image:{width:256,height:256,close(){closed++}}
+ })})
+ surface.land.request([{x:1,y:2,z:16}])
+ surface.suspend()
+ await turn()
+ assert.equal(closed,1)
+ assert.equal(surface.memoryBytes,0)
  surface.dispose()
 })

@@ -10,7 +10,7 @@ import {Forest} from './forest.js'
 import {Skyline} from './skyline.js'
 import {CityShadows} from './city-shadows.js'
 import {Bridges} from './bridges.js'
-import {makeTile} from './material.js'
+import {GroundLayouts,makeTile} from './material.js'
 import {RoofAtlas,prepareRoofs} from './roof.js'
 
 // Load one continuous layer before the final detail. Never request every
@@ -79,6 +79,7 @@ export class OpenSurface{
   this.scene.matrixAutoUpdate=false
   this.service=service
   this.coverage=new Coverage()
+  this.layouts=new GroundLayouts()
   this.partial=new GroundPatches()
   this.selection=[]
   this.globe=[]
@@ -90,7 +91,7 @@ export class OpenSurface{
    load:async (record,signal)=>{
     const {x,y,z,lat,lon,width}=record.base??record
     const data=await service.request(kind,{x,y,z,lat,lon,width},signal)
-    return kind==='canopy'?this.forest.make(data):makeTile(data,kind==='buildings',this.freight)
+    return kind==='canopy'?this.forest.make(data):makeTile(data,kind==='buildings',this.freight,this.layouts)
    },
    onLoad:(tile,item)=>{
     if(kind==='ground'){
@@ -129,7 +130,7 @@ export class OpenSurface{
  get pending(){return this.land.pending+this.city.pending+this.trees.pending+this.processing}
  get failed(){return this.land.failed.size+this.city.failed.size+this.trees.failed.size}
  get retryAt(){return Math.min(this.land.retryAt,this.city.retryAt,this.trees.retryAt)}
- get memoryBytes(){return Math.round(this.partial.bytes+this.land.bytes+this.city.bytes+this.trees.bytes+this.roofs.bytes+this.bridges.bytes+this.shadows.bytes+this.skyline.bytes)}
+ get memoryBytes(){return Math.round(this.layouts.bytes+this.partial.bytes+this.land.bytes+this.city.bytes+this.trees.bytes+this.roofs.bytes+this.bridges.bytes+this.shadows.bytes+this.skyline.bytes)}
  get received(){return this.service.received}
  get settled(){return !this.pending&&(this.covered||this.held)}
  plan(view,height,ground,agl,disk,threshold){
@@ -220,7 +221,7 @@ export class OpenSurface{
   // Prefer dropping distant buildings to leaving a hole in either camera.
   for(const tile of [...main.detail,...overhead.detail,...buildings,...trees,...roofs])selected.add(tile)
   this.trees.trim(Math.min(64*2**20,budget*.05),selected)
-  const remaining=budget-this.partial.bytes-this.trees.bytes-this.roofs.bytes-this.bridges.bytes-this.shadows.bytes-this.skyline.bytes
+  const remaining=budget-this.layouts.bytes-this.partial.bytes-this.trees.bytes-this.roofs.bytes-this.bridges.bytes-this.shadows.bytes-this.skyline.bytes
   this.city.trim(Math.max(remaining*.27,remaining-this.land.bytes),selected)
   this.land.trim(remaining-this.city.bytes,selected)
  }
@@ -297,6 +298,7 @@ export class OpenSurface{
   renderer.render(scene,view.camera)
  }
  releaseGraphics(){
+  this.layouts.releaseGraphics()
   for(const item of this.trees.resident.values())item.mesh?.dispose()
   for(const store of [this.land,this.city]){
    for(const item of store.resident.values()){

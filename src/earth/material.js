@@ -1,6 +1,7 @@
 import {
  BufferAttribute,BufferGeometry,Mesh,ShaderMaterial,Texture,Vector3
 } from 'three'
+import {gridLayout} from './topography.js'
 
 // Carry eye distance through rasterization, then encode logarithmic depth
 // per fragment. The atmosphere decodes exactly the same distance in metres.
@@ -194,13 +195,54 @@ void main(){
 }
 `
 
-export function makeTile(data,structures,freight){
- const {image,positions,uv,indices,color,wall,source,count=0,estimated=0}=data
+// Both cameras use one pair of immutable buffers per ground resolution.
+// Three removes every attached attribute on geometry disposal. Only a
+// geometry submitted to WebGL has that listener, so the last drawn tile
+// must release the pair even if other tiles are still waiting to draw.
+export class GroundLayouts{
+ constructor(){
+  this.sizes=new Map()
+  this.bytes=0
+ }
+ acquire(n,geometry){
+  let layout=this.sizes.get(n)
+  if(!layout){
+   const {uv,indices}=gridLayout(n)
+   layout={uv:new BufferAttribute(uv,2),index:new BufferAttribute(indices,1),
+    bytes:2*(uv.byteLength+indices.byteLength),users:0,uploaded:new Set()}
+   this.sizes.set(n,layout)
+   this.bytes+=layout.bytes
+  }
+  layout.users++
+  geometry.attributes.position.onUpload(()=>layout.uploaded.add(geometry))
+  return layout
+ }
+ release(n,geometry){
+  const layout=this.sizes.get(n)
+  layout.uploaded.delete(geometry)
+  if(layout.uploaded.size){
+   geometry.deleteAttribute('uv')
+   geometry.setIndex(null)
+  }
+  layout.users--
+  if(!layout.users){
+   this.sizes.delete(n)
+   this.bytes-=layout.bytes
+  }
+ }
+ releaseGraphics(){
+  for(const layout of this.sizes.values())layout.uploaded.clear()
+ }
+}
+
+export function makeTile(data,structures,freight,layouts){
+ const {image,positions,uv,indices,segments,color,wall,source,count=0,estimated=0}=data
  if(!image&&!count)return {bytes:0,dispose(){}}
  const geometry=new BufferGeometry()
  geometry.setAttribute('position',new BufferAttribute(positions,3))
- geometry.setAttribute('uv',new BufferAttribute(uv,2))
- geometry.setIndex(new BufferAttribute(indices,1))
+ const layout=segments?layouts.acquire(segments,geometry):null
+ geometry.setAttribute('uv',layout?.uv??new BufferAttribute(uv,2))
+ geometry.setIndex(layout?.index??new BufferAttribute(indices,1))
  if(structures){
   geometry.setAttribute('wall',new BufferAttribute(wall,2))
   geometry.setAttribute('paint',new BufferAttribute(color,4,true))
@@ -223,14 +265,15 @@ export function makeTile(data,structures,freight){
  mesh.matrixAutoUpdate=false
  // Coverage has already culled these tiles in Earth coordinates.
  mesh.frustumCulled=false
- const arrays=Object.values(geometry.attributes).reduce((sum,a)=>sum+a.array.byteLength,indices.byteLength)
+ const arrays=Object.values(geometry.attributes).reduce((sum,a)=>sum+a.array.byteLength,geometry.index.array.byteLength)
  const cargo=data.cargo?.count?freight.make(data.cargo):null
- const bytes=2*arrays+(cargo?.bytes??0)+(data.heights?.byteLength??0)+(map?Math.ceil(image.width*image.height*4*(1+4/3)):0)
+ const bytes=2*arrays-(layout?.bytes??0)+(cargo?.bytes??0)+(data.heights?.byteLength??0)+(map?Math.ceil(image.width*image.height*4*(1+4/3)):0)
  return {bytes,map,mesh,cargo,uniforms,crop,source,count,estimated,reflective:data.reflective,roofs:data.roofs,inferredRoofs:data.inferredRoofs,
   low:data.low,high:data.high,heights:data.heights,coarseElevation:data.coarseElevation,
   dispose(){
    cargo?.dispose()
    mesh.removeFromParent()
+   if(layout)layouts.release(segments,geometry)
    geometry.dispose()
    material.dispose()
    map?.dispose()

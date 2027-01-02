@@ -21,37 +21,55 @@ export function sampleTile(source,tile){
  return (u,v)=>elevation(source,x+u*scale,y+v*scale)
 }
 
+// Clockwise around the boundary, starting at the northwest corner.
+function rim(i,n){
+ const stride=n+1
+ return i<n?i:i<2*n?n+(i-n)*stride:i<3*n?stride*stride-1-(i-2*n):(4*n-i)*stride
+}
+
+// Full tiles of a given resolution use the same diagonals and coordinates.
+// Partial tiles need a private layout because patchGrid remaps their UVs.
+export function gridLayout(n){
+ const inner=(n+1)**2,uv=new Float32Array((inner+4*n)*2)
+ const indices=new Uint16Array((n*n+4*n)*6)
+ let k=0
+ const quad=(a,b,c,d)=>{
+  indices[k++]=a;indices[k++]=b;indices[k++]=c
+  indices[k++]=c;indices[k++]=b;indices[k++]=d
+ }
+ for(let j=0;j<=n;j++)for(let i=0;i<=n;i++){
+  const a=j*(n+1)+i,b=a+n+1
+  uv[2*a]=i/n;uv[2*a+1]=j/n
+  if(i<n&&j<n)quad(a,b,a+1,b+1)
+ }
+ for(let i=0;i<4*n;i++){
+  const a=rim(i,n),next=(i+1)%(4*n)
+  uv[2*(inner+i)]=uv[2*a]
+  uv[2*(inner+i)+1]=uv[2*a+1]
+  quad(a,rim(next,n),inner+i,inner+next)
+ }
+ return {uv,indices}
+}
+
 // A small vertical wall joins levels with different edge sampling. Apply
 // the same imagery coordinates on both sides to avoid a dark fringe.
-export function meshGrid({x,y,z},n,height,geoid){
+export function meshGrid({x,y,z},n,height,geoid,{shared=false}={}){
  const middle=unproject({x:x+.5,y:y+.5,z})
  const center=ecef(middle.lat,middle.lon)
  const width=2*Math.PI*radius*Math.cos(middle.lat*rad)*2**-z
  const skirt=Math.min(750,Math.max(20,.04*width))
  const inner=(n+1)**2,count=inner+4*n
- const positions=new Float32Array(count*3),uv=new Float32Array(count*2)
+ const positions=new Float32Array(count*3)
  const heights=new Float32Array(inner)
- const indices=new Uint16Array((n*n+4*n)*6)
  const p=new Vector3()
- let low=Infinity,high=-Infinity,k=0
+ let low=Infinity,high=-Infinity
  const add=(i,u,v,drop)=>{
   const {lat,lon}=unproject({x:x+u,y:y+v,z})
   const h=height(u,v)+geoid(lat,lon)
   if(!drop){heights[i]=h;low=Math.min(low,h);high=Math.max(high,h)}
   ecef(lat,lon,h-drop,p).sub(center).toArray(positions,3*i)
-  uv[2*i]=u;uv[2*i+1]=v
  }
- const quad=(a,b,c,d)=>{
-  indices[k++]=a;indices[k++]=b;indices[k++]=c
-  indices[k++]=c;indices[k++]=b;indices[k++]=d
- }
- for(let j=0;j<=n;j++){
-  for(let i=0;i<=n;i++){
-   const a=j*(n+1)+i,b=a+n+1
-   add(a,i/n,j/n,0)
-   if(i<n&&j<n)quad(a,b,a+1,b+1)
-  }
- }
+ for(let j=0;j<=n;j++)for(let i=0;i<=n;i++)add(j*(n+1)+i,i/n,j/n,0)
  // Signed east and north components of the upward unit normal.
  // A central difference smooths the two triangle orientations. At the
  // boundary use one cell and carry the same normal down the skirt.
@@ -66,15 +84,15 @@ export function meshGrid({x,y,z},n,height,geoid){
   slope[2*k]=Math.round(x*scale)
   slope[2*k+1]=Math.round(y*scale)
  }
- const rim=i=>i<n?i:i<2*n?n+(i-n)*(n+1):i<3*n?inner-1-(i-2*n):(4*n-i)*(n+1)
  for(let i=0;i<4*n;i++){
-  const a=rim(i),next=(i+1)%(4*n)
-  add(inner+i,uv[2*a],uv[2*a+1],skirt)
+  const a=rim(i,n)
+  // Match the original skirt samples read from the Float32 UV buffer.
+  add(inner+i,Math.fround((a%(n+1))/n),Math.fround(Math.floor(a/(n+1))/n),skirt)
   slope[2*(inner+i)]=slope[2*a]
   slope[2*(inner+i)+1]=slope[2*a+1]
-  quad(a,rim(next),inner+i,inner+next)
  }
- return {positions,uv,indices,center,low,high,heights,slope}
+ const layout=shared?{segments:n}:gridLayout(n)
+ return {positions,...layout,center,low,high,heights,slope}
 }
 
 // Pick the same diagonal as the index buffer. Bilinear filtering at a

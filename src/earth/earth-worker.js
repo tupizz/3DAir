@@ -41,7 +41,7 @@ async function build(kind,tile,signal){
   signal.throwIfAborted()
   if(!raster)throw Error('Height unavailable')
   const segments=tile.z<12?64:tile.z<14?96:tile.z<16?48:20
-  const ground=meshGrid(tile,segments,sampleTile(raster,tile),meanSeaLevel)
+  const ground=meshGrid(tile,segments,sampleTile(raster,tile),meanSeaLevel,{shared:true})
   const cargo=await loadCargo(tile,image,(u,v)=>renderedHeight(ground,u,v)).catch(()=>null)
   signal.throwIfAborted()
   return {...image,...ground,cargo,coarseElevation:raster.z<Math.min(12,tile.z)}
