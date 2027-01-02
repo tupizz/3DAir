@@ -32,6 +32,8 @@ export class FlightWorld extends FlightView{
   this.replayFrames.reset()
   this.recentViews.reset()
  }
+ createRenderer(renderer){return new EarthRenderer(renderer,this.atmo)}
+ createSurface(options){return new OpenSurface(this.service,options)}
  async init(){
   if(this.scene)return
   this.aircraft=new Aircraft($('airframe'))
@@ -39,7 +41,7 @@ export class FlightWorld extends FlightView{
   this.service=new EarthService()
   this.nearby=new NearbyTraffic(this,this.library)
   this.atmo=new Atmosphere(this.nearby.uniforms)
-  this.scene=new EarthRenderer(this.aircraft.renderer,this.atmo)
+  this.scene=this.createRenderer(this.aircraft.renderer)
   this.credits=new Credits($('credits'))
   this.names=new TerrainLabels(this)
   this.probe=new TerrainProbe(this.service)
@@ -88,7 +90,7 @@ export class FlightWorld extends FlightView{
   await this.init()
   if(this.seq!==seq||this.disposed)return
   this.surface?.dispose()
-  this.surface=new OpenSurface(this.service,{
+  this.surface=this.createSurface({
    loaded:tile=>{
     this.activity?.loaded(tile)
     if(this.overview?.active)this.globePressure.load(tile,performance.now())

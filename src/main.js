@@ -97,7 +97,7 @@ const controls=air?displayControls(display,{
  lighting(value){world.atmo.lighting=value;viewURL()},
  edge(value){world.fullEdges=value==='4';saveDisplay('edges',value);world.replayFrames.reset()}
 }):null
-const tileActivity=()=>world.engine==='open'||world.mode==='photo'
+const tileActivity=()=>world.engine!=='cesium'||world.mode==='photo'
 async function ionToken(){
  if(!config.ion)config.ion=(await json('/api/config')).ion
  return config.ion
@@ -139,7 +139,7 @@ async function prepareWorld(a){
  }else world.config.ion=ion
  world.replay=!!a.replay
  world.mode=display.mode
- root.classList.toggle('open-engine',engine==='open')
+ root.classList.toggle('open-engine',engine!=='cesium')
  controls.sync(world)
 }
 function attachFlight(a){
@@ -602,7 +602,7 @@ async function select(f,points=null,startMs=0){
  const same=points?null:atlas.track(f.id)
  if(same)same.update(f)
  const initial=initialView;initialView=null
- const testTiles=!phone&&initial&&(display.engine==='open'||display.mode==='photo')
+ const testTiles=!phone&&initial&&(display.engine!=='cesium'||display.mode==='photo')
  const trial=testTiles&&params.get('tiles')==='globe'
  // Restoring an existing Air tab, including a local development refresh,
  // should resume directly at aircraft level.

@@ -105,7 +105,7 @@ export class FlightView{
   if(this.contextLost)throw Error('WebGL context lost')
   this.pose('front',true)
   this.overview?.setRadiusScale(initial?.globeScale)
-  if(this.globeOnly&&this.overview&&this.engine==='open'){
+  if(this.globeOnly&&this.overview&&this.engine!=='cesium'){
    this.overview.toggle.checked=true
    this.overview.restore.hidden=true
   }
