@@ -1,5 +1,5 @@
-// A live comparison for a second GPU. It stores counters only. The
-// controlled loopback study and its private responses are separate.
+// A comparison for a second GPU. Only counters go to disk. A fixed
+// comparison prepares open responses locally and discards them at exit.
 import {mkdirSync,mkdtempSync,readdirSync,rmSync,symlinkSync,writeFileSync,copyFileSync} from 'node:fs'
 import {execFileSync} from 'node:child_process'
 import {resolve} from 'node:path'
@@ -10,6 +10,7 @@ import {paired} from './scenery-pairs.mjs'
 import {createHash} from 'node:crypto'
 import {compile} from './build-scenery.mjs'
 import {controls} from './scenery-controls.mjs'
+import {replay} from './scenery-replay.mjs'
 
 const cameras={
  manhattan:'RPA5753&t=132&bearing=-52&elevation=8',
@@ -18,10 +19,11 @@ const cameras={
 }
 export function schedule(args){
  const {values:v}=parseArgs({args,options:{
-  matrix:{type:'boolean'},cesium:{type:'boolean'},play:{type:'boolean'},
+  matrix:{type:'boolean'},cesium:{type:'boolean'},play:{type:'boolean'},fixed:{type:'boolean'},
   city:{type:'string'},resolution:{type:'string'},pairs:{type:'string',default:'1'}
  }})
  const {city='manhattan',resolution='1080p',matrix}=v
+ if(v.fixed&&v.cesium)throw Error('Only Open Scenery sources support --fixed.')
  if(!Object.hasOwn(cameras,city)||!['1080p','4k'].includes(resolution)||!/^(?:[1-9]|10)$/.test(v.pairs)||
   matrix&&(v.city||v.resolution))throw Error('Use --matrix or one city and resolution. Choose 1 to 10 pairs.')
  const engines=['open','webgpu','ground']
@@ -35,7 +37,7 @@ export function schedule(args){
     for(const variant of round%2?engines:engines.toReversed()){
      const engine=variant==='ground'?'open':variant
      const groundOnly=variant==='ground'||variant==='webgpu'
-     list.push({city:place,resolution:size,globe:false,round,engine,variant,groundOnly,play:!!v.play})
+     list.push({city:place,resolution:size,globe:false,round,engine,variant,groundOnly,play:!!v.play,fixed:!!v.fixed})
     }
    }
   }
@@ -57,7 +59,7 @@ function traffic(context,photo){
   const {hostname:h,pathname:p}=new URL(req.url())
   const ion=h==='tile.googleapis.com'||/(^|\.)cesium\.(com|io)$/.test(h)
   if(ion&&!photo)forbidden=true
-  return ion||h==='127.0.0.1'&&/^\/api\/(canopy|roads)$|^\/data\/(shore|coasts|night)\//.test(p)||
+  return ion||h==='127.0.0.1'&&/^\/_flight\/|^\/api\/(canopy|roads)$|^\/data\/(shore|coasts|night)\//.test(p)||
    /^(tiles\.mapterhorn\.com|basemap\.nationalmap\.gov|maps\.nj\.gov|overturemaps-extras-.*\.amazonaws\.com)$/.test(h)
  }
  context.on('requestfailed',req=>{if(scenery(req))count.aborted++})
@@ -239,22 +241,25 @@ export async function visit(browser,origin,job){
 // The test build exposes the same object as the local development server.
 // Use the regular production chunks. Public inputs stay in their original
 // directory, including the fleet, instead of copying them for every test.
-export async function serve(dir,cesium=false){
+export async function serve(dir,cesium=false,data){
+ if(cesium&&data)throw Error('Use live delivery for Cesium.')
  process.env.AIR_WEBGPU='1'
  const {build,preview}=await import('vite')
  const options={build:{outDir:dir,copyPublicDir:false},logLevel:'error'}
- await build({...options,plugins:[controls()],worker:{plugins:()=>[controls()]}})
+ await build({...options,plugins:[controls()],worker:{plugins:()=>[controls(),data?.worker]}})
  for(const entry of readdirSync('public',{withFileTypes:true})){
   const from=resolve('public',entry.name),to=resolve(dir,entry.name)
   if(entry.isDirectory())symlinkSync(from,to,'junction')
   else copyFileSync(from,to)
  }
- return preview({...options,preview:{host:'127.0.0.1',port:cesium?5183:0,strictPort:true}})
+ const headers=data?{'Content-Security-Policy':"connect-src 'self' data: blob:; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; frame-src 'none'"}:{}
+ return preview({...options,plugins:[data?.server],preview:{host:'127.0.0.1',port:cesium?5183:0,strictPort:true,headers}})
 }
 
 async function compare(){
  const jobs=schedule(process.argv.slice(2))
  const cesium=jobs.some(j=>j.engine==='cesium')
+ const data=jobs[0].fixed?replay():null
  if(!cesium)process.env.CESIUM_PREVIEW='off'
  await compile()
  const {chromium}=await import('playwright')
@@ -262,27 +267,48 @@ async function compare(){
  mkdirSync(root,{recursive:true})
  const out=mkdtempSync(resolve(root,'scenery-'))
  const dir=mkdtempSync(resolve('.local','comparison-build-'))
- const environment={mode:'live diagnostic, no load filter',surface:'PR 26',revision:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
+ const mode=data?'Fixed local responses, no load filter':'Live diagnostic, no load filter'
+ const environment={mode,surface:'PR 26',revision:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
   platform:platform(),release:release(),cpu:cpus()[0].model,memory:totalmem(),viewport:[1536,864],dpr:1}
  writeFileSync(resolve(out,'plan.json'),JSON.stringify({environment,jobs},null,2))
- console.log('Live diagnostics without a load filter. Globe closed. Reports in',out)
+ console.log(mode+'. Globe closed. Reports in',out)
  console.log('Open draws the whole scene. WebGPU and ground draw only terrain and buildings.')
  const results=[]
  let server
  try{
-  server=await serve(dir,cesium)
+  server=await serve(dir,cesium,data)
   const origin='http://127.0.0.1:'+server.httpServer.address().port
+  const fly=async job=>{
+   const executablePath=process.env.BROWSER
+   const args=['--enable-gpu','--mute-audio']
+   if(platform()==='darwin')args.push('--use-angle=metal')
+   if(data)args.push('--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost')
+   const browser=await chromium.launch({executablePath,channel:executablePath?undefined:'chromium',headless:true,args})
+   try{
+    const result=await visit(browser,origin,job)
+    if(data?.summary().errors)throw Error('Incomplete open data')
+    return result
+   }finally{await browser.close()}
+  }
+  if(data){
+   console.log('Preparing local responses. These visits do not count.')
+   try{
+    for(const job of jobs)if(job.round===1&&job.variant!=='ground')await fly(job)
+    await data.seal()
+    const {responses,errors}=data.summary()
+    if(!responses||errors)throw Error('Missing open data')
+    console.log(responses,'responses ready. No online fallback.')
+   }catch{
+    throw Error('Could not prepare the open data. Check hardware acceleration and provider availability.')
+   }
+  }
   for(const job of jobs){
    const {round,city,resolution,globe,variant}=job
    const label=[round,city,resolution,globe?'globe':'hidden',variant].join('-')
    const file=resolve(out,label+'.json')
    console.log('Starting',label)
-   let browser
    try{
-    const executablePath=process.env.BROWSER
-    browser=await chromium.launch({executablePath,channel:executablePath?undefined:'chromium',headless:true,
-     args:['--enable-gpu','--mute-audio',...(platform()==='darwin'?['--use-angle=metal']:[])]})
-    const result=await visit(browser,origin,job)
+    const result=await fly(job)
     writeFileSync(file,JSON.stringify(result,null,2))
     results.push(result)
     const {entry,turn,return:back,play}=result.phases
@@ -291,10 +317,11 @@ async function compare(){
     // Browser exceptions can contain signed URLs. Never write their text.
     writeFileSync(file,JSON.stringify({...job,invalid:true}))
     throw Error('No valid result for '+label+'. Check hardware acceleration, access, credits and coverage.')
-   }finally{await browser?.close()}
+   }
   }
  }finally{
   await server?.close()
+  if(data)writeFileSync(resolve(out,'sources.json'),JSON.stringify(data.summary(),null,2))
   rmSync(dir,{recursive:true,force:true})
   const comparisons=paired(results)
   writeFileSync(resolve(out,'paired.json'),JSON.stringify(comparisons,null,2))
