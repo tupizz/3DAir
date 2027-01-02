@@ -13,7 +13,8 @@ export async function loadMesh(){
  const {instance}=await WebAssembly.instantiate(bytes)
  const ready=performance.now()
  Object.assign(stats,{bytes:bytes.byteLength,download:loaded-start,compile:ready-loaded,setup:ready-start})
- return new BuildingMesh(instance.exports)
+ Object.assign(stats,{copyIn:0,copyOut:0,kernel:0,inputBytes:0,outputBytes:0})
+ return new BuildingMesh(instance.exports,stats)
 }
 
 export function recordMesh(mesh,actual,tile,layers,ground,verify){

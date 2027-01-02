@@ -165,6 +165,10 @@ async function run(origin,index){
    const play=await record('play',false)
    play.mbPerMinute=(play.net.bytes-result.phases.idle.net.bytes)*.06/(play.end-play.start)
   }
+  if(trial&&!args.includes('--entry')){
+   const worker=page.workers().find(w=>w.url().includes('earth-worker'))
+   result.finalMesh=await worker.evaluate(()=>self.meshTrial)
+  }
   result.complete=true
  }finally{
   clearTimeout(timer)

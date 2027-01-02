@@ -8,6 +8,8 @@ const args=process.argv.slice(2)
 const [city='manhattan',resolution='1080p',label='compare']=args.filter(a=>!a.startsWith('--'))
 const rounds=Number(args.find(a=>a.startsWith('--pairs='))?.split('=')[1]??3)
 const all=args.includes('--matrix')
+const resume=args.includes('--resume')
+const revision=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()
 const verify=args.includes('--verify-mesh')
 const mode=args.includes('--entry')||verify?['--entry']:[]
 const out=process.env.RUNS||'.local/qa/scenery'
@@ -27,7 +29,10 @@ const env={...process.env,MESH_WASM:wasm}
 const run=(...command)=>execFileSync(process.execPath,command,{stdio:'inherit',env})
 run('--test','tools/scenery-mesh.test.mjs')
 if(args.includes('--check'))process.exit(0)
-const median=arr=>arr.toSorted((a,b)=>a-b)[Math.floor(arr.length/2)]
+function median(values){
+ const sorted=values.toSorted((a,b)=>a-b),n=sorted.length
+ return (sorted[Math.floor(n/2)]+sorted[Math.floor((n-1)/2)])/2
+}
 const rows=[]
 for(const place of all?['manhattan','newark','colorado']:[city]){
  for(const res of all?['1080p','4k']:[resolution]){
@@ -37,16 +42,25 @@ for(const place of all?['manhattan','newark','colorado']:[city]){
     for(const variant of order){
      const name=[label,i,variant].join('-')
      const file=resolve(out,[name,place,res,hidden?'off':'on','1.json'].join('-'))
-     if(existsSync(file))throw Error('Choose a fresh trial label')
+     const found=existsSync(file)
+     if(found&&!resume)throw Error('Choose a fresh trial label or use --resume')
      const flags=variant==='js'?[]:variant==='verify'?['--verify-mesh']:['--wasm']
-     run('tools/scenery-bench.mjs',place,res,name,'--profile',...flags,...mode,...(hidden?['--hidden']:[]))
+     if(!found){
+      if(Number(process.env.STOP_AT)-Date.now()<(mode.length?70000:100000)){
+       console.log('Time limit approaching. Run the same comparison with --resume to continue.')
+       process.exit(20)
+      }
+      run('tools/scenery-bench.mjs',place,res,name,'--profile',...flags,...mode,...(hidden?['--hidden']:[]))
+     }
      const r=JSON.parse(readFileSync(file))
      const {entry,turn,return:back,play}=r.phases
-     if(!r.complete||entry.failed||!entry.detail95||r.errors||r.unexpected)throw Error('Check the last run')
+     if(r.revision!==revision||r.city!==place||r.globe===hidden||!r.profile||r.trial!==(variant==='js'?false:variant)||
+      Boolean(play)===Boolean(mode.length)||!r.complete||r.errors||r.unexpected||!entry.detail95||
+      Object.values(r.phases).some(p=>p.failed||p.glError||p.lost||p.net.errors))throw Error('Check '+file)
      const setup=r.mesh?.setup??0
      const active=r.profileTimes.total.active
      const row={place,res,hidden,i,variant,arrival:entry.arrival,detail:entry.detail95,settled:entry.settled,
-      setup,build:(active.buildings??0)+setup,bytes:entry.net.bytes,missing:entry.net.missing,
+      setup,build:(active.buildings??0)+setup,sceneryBytes:entry.net.bytes,moduleBytes:r.mesh?.bytes??0,missing:entry.net.missing,
       turn:turn?.settled,back:back?.settled,p95:play?.frame95}
      if(verify)console.log('Reference comparison',r.mesh)
      rows.push(row)

@@ -26,6 +26,8 @@ A faster loop alone does not warrant a third engine.
 If waiting for sources dominates, the existing renderer returns to a sharp view from memory and the trial misses these thresholds, keep the WebGL path.
 An inconclusive measurement on one machine cannot rule out a different result on another GPU.
 
+See [the optional Rust trial](SCENERY-TRIAL.md) for the pinned toolchain, buffer comparison and cross-GPU command.
+
 ## Repeat a measurement
 
 Run `npm ci` once.

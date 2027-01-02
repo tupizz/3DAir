@@ -12,7 +12,8 @@ function roofKind(fit,area){
 }
 
 export class BuildingMesh{
- constructor(wasm){
+ constructor(wasm,stats){
+  this.stats=stats
   this.wasm=wasm
   this.data=new Float64Array(16384)
   this.reset()
@@ -74,18 +75,30 @@ export class BuildingMesh{
  }
  finish({x,y,z,width},center){
   const w=this.wasm
+  const start=performance.now()
   const offset=w.input(this.used)
   new Float64Array(w.memory.buffer,offset,this.used).set(this.data.subarray(0,this.used))
+  const packed=performance.now()
   const size=w.extrude(x,y,2**-z,width,center.x,center.y,center.z)
   // A grow invalidates previous views. Copy final attributes into ordinary
   // ArrayBuffers for the same transferable message as the JS renderer.
+  const built=performance.now()
   const buffer=w.memory.buffer
-  return {
+  const output={
    positions:new Float32Array(buffer,w.attribute(0),3*size).slice(),
    uv:new Float32Array(buffer,w.attribute(1),2*size).slice(),
    wall:new Float32Array(buffer,w.attribute(2),2*size).slice(),
    color:new Uint8Array(buffer,w.attribute(3),4*size).slice(),
    indices:new Uint32Array(buffer,w.attribute(4),w.attribute(5)).slice()
   }
+  if(this.stats){
+   const s=this.stats
+   s.copyOut+=performance.now()-built
+   s.copyIn+=packed-start
+   s.kernel+=built-packed
+   s.inputBytes+=8*this.used
+   for(const field of Object.values(output))s.outputBytes+=field.byteLength
+  }
+  return output
  }
 }
