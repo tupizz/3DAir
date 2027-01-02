@@ -1,3 +1,4 @@
+import {experimental} from './flight-display.js'
 // Shared by the same-origin test directory, the GitHub guide and the link tests.
 // No test runs until a reader explicitly opens a link.
 const replay = (call,t,query='') => '/?replay='+call+'&t='+t+(query?'&'+query:'')
@@ -47,7 +48,8 @@ export const groups=[
    note:'Same paused Manhattan flight at 2:12 with daylight, clear skies and the 1× globe. Start with 1080p. Open each link separately for a fresh load, or use Layers to change the current view.',
    rows:[
     ['Cesium ion (Full)','Google 3D with CesiumJS. The default on tablets and computers.','engine=cesium&terrain=photo'],
-    ['Open Scenery (Optimized)','Survey imagery and reconstructed buildings. No ion token required.','engine=open&terrain=terrain']
+    ['Open Scenery (Optimized)','Survey imagery and reconstructed buildings. No ion token required.','engine=open&terrain=terrain'],
+    ...(experimental?[['WebGPU (Experimental)','Open data with the Rust terrain renderer.','engine=webgpu&terrain=terrain']]:[])
    ].map(([label,description,mode])=>[label,description,...['1080p','4k'].map(resolution=>[
     resolution==='4k'?'4K':'1080p',replay('RPA5753',132,photo+'&weather=off&bearing=-52&elevation=8&'+mode+'&resolution='+resolution)
    ])])},

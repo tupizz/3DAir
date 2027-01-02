@@ -1,7 +1,7 @@
 import {Frustum,Sphere,Vector3} from 'three'
 import {ecef,rad,radius,terrainCeiling,tileId,unproject} from './geodesy.js'
 
-function describe(x,y,z,parent){
+export function describe(x,y,z,parent){
  const {lat,lon}=unproject({x:x+.5,y:y+.5,z})
  const width=2*Math.PI*radius*Math.cos(lat*rad)*2**-z
  const normal=new Vector3(Math.cos(lat*rad)*Math.cos(lon*rad),Math.cos(lat*rad)*Math.sin(lon*rad),Math.sin(lat*rad))
