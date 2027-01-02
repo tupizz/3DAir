@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url'
 import {cpus,loadavg,platform,release,totalmem} from 'node:os'
 import {parseArgs} from 'node:util'
 import {compile} from './build-scenery.mjs'
+import {controls} from './scenery-controls.mjs'
 
 const cameras={
  manhattan:'RPA5753&t=132&bearing=-52&elevation=8',
@@ -15,22 +16,24 @@ const cameras={
 }
 export function schedule(args){
  const {values:v}=parseArgs({args,options:{
-  matrix:{type:'boolean'},cesium:{type:'boolean'},hidden:{type:'boolean'},
+  matrix:{type:'boolean'},cesium:{type:'boolean'},play:{type:'boolean'},
   city:{type:'string'},resolution:{type:'string'},pairs:{type:'string',default:'1'}
  }})
  const {city='manhattan',resolution='1080p',matrix}=v
  if(!Object.hasOwn(cameras,city)||!['1080p','4k'].includes(resolution)||!/^(?:[1-9]|10)$/.test(v.pairs)||
-  matrix&&(v.city||v.resolution||v.hidden))throw Error('Use --matrix or one city, resolution and globe state. Choose 1 to 10 pairs.')
- const engines=['open','webgpu']
+  matrix&&(v.city||v.resolution))throw Error('Use --matrix or one city and resolution. Choose 1 to 10 pairs.')
+ const engines=['open','webgpu','ground']
  if(v.cesium)engines.push('cesium')
  const list=[]
  for(let round=1;round<=Number(v.pairs);round++){
   for(const place of matrix?Object.keys(cameras):[city]){
    for(const size of matrix?['1080p','4k']:[resolution]){
-    for(const globe of matrix?[true,false]:[!v.hidden]){
-     for(const engine of round%2?engines:engines.toReversed()){
-      list.push({city:place,resolution:size,globe,round,engine})
-     }
+    // The partial view has no globe. Keep controls adjacent and
+    // alternate the order of each comparison on consecutive rounds.
+    for(const variant of round%2?engines:engines.toReversed()){
+     const engine=variant==='ground'?'open':variant
+     const groundOnly=variant==='ground'||variant==='webgpu'
+     list.push({city:place,resolution:size,globe:false,round,engine,variant,groundOnly,play:!!v.play})
     }
    }
   }
@@ -79,17 +82,18 @@ function traffic(context,photo){
  }
 }
 
-function observe({globe}){
+function observe({globe,groundOnly}){
  localStorage.setItem('3dair.overview',globe?'on':'off')
- const q=window.measureFlight={}
+ const q=window.measureFlight={groundOnly}
  const now=()=>performance.now()
  const percentile=(a,p)=>a.length?a.toSorted((x,y)=>x-y)[Math.ceil(a.length*p)-1]:null
- let last,frames,seen,peak,heap,start,quiet
+ let last,frames,seen,peak,heap,start,quiet,terrain
  q.reset=()=>{
   start=now()
   last=quiet=q.ready=null
   peak=heap=0
   seen=new WeakMap()
+  terrain=new WeakMap()
   frames=[]
  }
  q.reset()
@@ -100,6 +104,17 @@ function observe({globe}){
   if(!w?.scene)return
   if(!q.bound){
    q.bound=true
+   if(w.surface){
+    const draw=w.surface.render
+    w.surface.render=function(renderer,view,inset,sun){
+     const value=draw.call(this,renderer,view,inset,sun)
+     if(!inset){
+      const time=now()-start
+      for(const tile of this.selection)if(!tile.base&&!terrain.has(tile))terrain.set(tile,time)
+     }
+     return value
+    }
+   }
    const render=w.aircraft.render
    w.aircraft.render=function(...args){
     const value=render.apply(this,args)
@@ -115,7 +130,7 @@ function observe({globe}){
   if(last)frames.push(t-last)
   last=t
   const aligned=Math.abs(((w.target.a-w.cam.a+540)%360)-180)<.05
-  const complete=m?m.tilesLoaded&&!m.statistics.numberOfPendingRequests&&!m.statistics.numberOfTilesProcessing:s?.settled
+  const complete=m?m.tilesLoaded&&!m.statistics.numberOfPendingRequests&&!m.statistics.numberOfTilesProcessing:s?.settled&&!s.pending
   const overhead=globe?o?.active&&o.settled:!o?.active
   if(!aligned||!complete||!overhead||!w.activity?.main.size)quiet=q.ready=null
   else quiet??=t
@@ -129,13 +144,17 @@ function observe({globe}){
   const activity=w.activity?.read()
   const times=Array.from(w.activity?.main??[],t=>seen.get(t)).filter(Number.isFinite)
   const detail95=times.length===activity?.main?percentile(times,.95):null
-  const stats=scene.stats
+  const ground=w.surface?.selection.filter(t=>!t.base)??[]
+  const sharp=ground.map(t=>terrain.get(t)).filter(Number.isFinite)
+  const terrain95=sharp.length===ground.length?percentile(sharp,.95):null
+  const stats=scene.gpu&&scene.stats
   const gpu=stats&&{
    wasmBytes:stats.wasmBytes,readMs:stats.wasmRead,compileMs:stats.wasmCompile,pipelineMs:stats.shaderSetup,
    uploadedBytes:stats.uploaded,uniformBytes:stats.uniformBytes,maxTransfer:stats.maxTransfer,
    peakBufferAndTextureBytes:stats.peakBytes,draws:stats.draws,timedPasses:stats.passes?.length
   }
-  return {engine:w.engine,elapsed:now()-start,settled:q.ready,firstAircraft:q.aircraft,detail95,
+  return {engine:w.engine,elapsed:now()-start,settled:q.ready,firstAircraft:q.aircraft??null,detail95,terrain95,
+   aircraftBuffer:[gl.drawingBufferWidth,gl.drawingBufferHeight],
    activeGlobe:!!w.overview?.active,radius:w.overview?.radiusScale,paint:w.aircraft.painted,
    buffer:[scene.drawingBufferWidth??scene.canvas.width,scene.drawingBufferHeight??scene.canvas.height],
    camera:{a:w.cam.a,e:w.cam.e,z:w.cam.z},clearance:w.last.agl,
@@ -146,6 +165,16 @@ function observe({globe}){
    credits:!!document.getElementById('credits')?.innerText,failed:w.surface?.failed??w.failedTiles??0,
    lost:w.lost,gpu}
  }
+}
+
+export function validFrame(job,p,settle=true){
+ const pixels=job.resolution==='4k'?'3840,2160':'1920,1080'
+ if(p.engine!==job.engine||p.lost||p.failed||p.net.failed||!p.credits||!p.paint||
+  p.activeGlobe!==job.globe||p.buffer.join()!==pixels||p.aircraftBuffer.join()!==pixels||
+  !p.renderer||/swiftshader|llvmpipe|software rasterizer/i.test(p.renderer))return false
+ if(job.engine==='webgpu'&&!(p.gpu?.draws>0&&p.gpu.wasmBytes>0))return false
+ if(!!p.firstAircraft===job.groundOnly)return false
+ return !settle||!!(p.activity?.main&&p.detail95&&(job.engine==='cesium'||p.terrain95))
 }
 
 export async function visit(browser,origin,job){
@@ -161,11 +190,7 @@ export async function visit(browser,origin,job){
   const count=await totals()
   p.net=networkDelta(count,prior)
   prior=count
-  if(errors||p.engine!==job.engine||p.lost||p.failed||p.net.failed||
-   !p.credits||!p.paint||p.activeGlobe!==job.globe||job.globe&&p.radius!==1||
-   p.buffer.join()!==(job.resolution==='4k'?'3840,2160':'1920,1080')||
-   /swiftshader|llvmpipe|software rasterizer/i.test(p.renderer))throw Error('Invalid scene')
-  if(settle&&(!p.detail95||!p.firstAircraft))throw Error('Incomplete measurement')
+  if(errors||!validFrame(job,p,settle))throw Error('Invalid or incomplete flight')
   if(name==='play')p.mbPerMinute=.06*p.net.bytes/p.elapsed
   result.phases[name]=p
   return p
@@ -188,6 +213,7 @@ export async function visit(browser,origin,job){
    await page.locator('#tileTest').click()
    if((await record(phase)).activity.phase!==direction)throw Error('Turn unavailable')
   }
+  if(!job.play)return result
   await page.keyboard.press('t')
   await page.waitForFunction(()=>!airQA.world.activity)
   await page.evaluate(()=>measureFlight.reset())
@@ -208,14 +234,8 @@ export async function visit(browser,origin,job){
 export async function serve(dir){
  process.env.AIR_WEBGPU='1'
  const {build,preview}=await import('vite')
- const qa={name:'flight-counters',enforce:'pre',transform(source,id){
-  if(!id.endsWith('/src/main.js'))return
-  const needle='if(import.meta.env.DEV)window.airQA'
-  if(!source.includes(needle))throw Error('No flight inspection point')
-  return source.replace(needle,'window.airQA')
- }}
  const options={build:{outDir:dir,copyPublicDir:false},logLevel:'error'}
- await build({...options,plugins:[qa]})
+ await build({...options,plugins:[controls()],worker:{plugins:()=>[controls()]}})
  for(const entry of readdirSync('public',{withFileTypes:true})){
   const from=resolve('public',entry.name),to=resolve(dir,entry.name)
   if(entry.isDirectory())symlinkSync(from,to,'junction')
@@ -233,16 +253,17 @@ async function compare(){
  mkdirSync(root,{recursive:true})
  const out=mkdtempSync(resolve(root,'scenery-'))
  const dir=mkdtempSync(resolve('.local','comparison-build-'))
- const environment={revision:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
+ const environment={mode:'live diagnostic, no load filter',surface:'PR 26',revision:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
   platform:platform(),release:release(),cpu:cpus()[0].model,memory:totalmem(),viewport:[1536,864],dpr:1}
  writeFileSync(resolve(out,'plan.json'),JSON.stringify({environment,jobs},null,2))
- console.log('Live diagnostics. Reports in',out)
+ console.log('Live diagnostics without a load filter. Globe closed. Reports in',out)
+ console.log('Open draws the whole scene. WebGPU and ground draw only terrain and buildings.')
  let server
  try{
   server=await serve(dir)
   for(const job of jobs){
-   const {round,city,resolution,globe,engine}=job
-   const label=[round,city,resolution,globe?'globe':'hidden',engine].join('-')
+   const {round,city,resolution,globe,variant}=job
+   const label=[round,city,resolution,globe?'globe':'hidden',variant].join('-')
    const file=resolve(out,label+'.json')
    console.log('Starting',label)
    let browser
@@ -253,7 +274,7 @@ async function compare(){
     const result=await visit(browser,'http://127.0.0.1:5183',job)
     writeFileSync(file,JSON.stringify(result,null,2))
     const {entry,turn,return:back,play}=result.phases
-    console.table({entry,turn,back,play},['settled','detail95','frameMedian','frame95','peakScene','mbPerMinute'])
+    console.table({entry,turn,back,...(play?{play}:{})},['settled','terrain95','frameMedian','frame95','peakScene','mbPerMinute'])
    }catch{
     // Browser exceptions can contain signed URLs. Never write their text.
     writeFileSync(file,JSON.stringify({...job,invalid:true}))
