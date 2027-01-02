@@ -1,0 +1,269 @@
+// A live comparison for a second GPU. It stores counters only. The
+// controlled loopback study and its private responses are separate.
+import {mkdirSync,mkdtempSync,readdirSync,rmSync,symlinkSync,writeFileSync,copyFileSync} from 'node:fs'
+import {execFileSync} from 'node:child_process'
+import {resolve} from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {cpus,loadavg,platform,release,totalmem} from 'node:os'
+import {parseArgs} from 'node:util'
+import {compile} from './build-scenery.mjs'
+
+const cameras={
+ manhattan:'RPA5753&t=132&bearing=-52&elevation=8',
+ newark:'UAL441&t=348&bearing=0&elevation=8',
+ colorado:'DAL1420&t=86&bearing=-48&elevation=19'
+}
+export function schedule(args){
+ const {values:v}=parseArgs({args,options:{
+  matrix:{type:'boolean'},cesium:{type:'boolean'},hidden:{type:'boolean'},
+  city:{type:'string'},resolution:{type:'string'},pairs:{type:'string',default:'1'}
+ }})
+ const {city='manhattan',resolution='1080p',matrix}=v
+ if(!Object.hasOwn(cameras,city)||!['1080p','4k'].includes(resolution)||!/^(?:[1-9]|10)$/.test(v.pairs)||
+  matrix&&(v.city||v.resolution||v.hidden))throw Error('Use --matrix or one city, resolution and globe state. Choose 1 to 10 pairs.')
+ const engines=['open','webgpu']
+ if(v.cesium)engines.push('cesium')
+ const list=[]
+ for(let round=1;round<=Number(v.pairs);round++){
+  for(const place of matrix?Object.keys(cameras):[city]){
+   for(const size of matrix?['1080p','4k']:[resolution]){
+    for(const globe of matrix?[true,false]:[!v.hidden]){
+     for(const engine of round%2?engines:engines.toReversed()){
+      list.push({city:place,resolution:size,globe,round,engine})
+     }
+    }
+   }
+  }
+ }
+ return list
+}
+
+export function networkDelta(now,previous={}){
+ return Object.fromEntries(Object.entries(now).map(([k,v])=>[k,v===null?null:v-(previous[k]??0)]))
+}
+
+// Keep repeat identities only for open sources, in memory, for one visit.
+// Count finished responses. Partial, aborted bodies have no known size.
+function traffic(context,photo){
+ const tasks=new Set(),seen=new Set()
+ const count={bytes:0,cached:0,unavailable:0,responses:0,failed:0,aborted:0,repeat:photo?null:0,repeatBytes:photo?null:0}
+ let forbidden=false
+ const scenery=req=>{
+  const {hostname:h,pathname:p}=new URL(req.url())
+  const ion=h==='tile.googleapis.com'||/(^|\.)cesium\.(com|io)$/.test(h)
+  if(ion&&!photo)forbidden=true
+  return ion||h==='127.0.0.1'&&/^\/api\/(canopy|roads)$|^\/data\/(shore|coasts|night)\//.test(p)||
+   /^(tiles\.mapterhorn\.com|basemap\.nationalmap\.gov|maps\.nj\.gov|overturemaps-extras-.*\.amazonaws\.com)$/.test(h)
+ }
+ context.on('requestfailed',req=>{if(scenery(req))count.aborted++})
+ context.on('response',r=>{if(scenery(r.request())&&r.status()>=400)count.failed++})
+ context.on('requestfinished',req=>{
+  if(!scenery(req))return
+  count.responses++
+  const task=req.sizes().then(({responseHeadersSize:h,responseBodySize:b})=>{
+   if(h<0||b<0){count.unavailable++;return}
+   const size=h+b
+   if(!size){count.cached++;return}
+   count.bytes+=size
+   if(photo)return
+   const key=req.url()+' '+(req.headers().range??'')
+   if(seen.has(key)){count.repeat++;count.repeatBytes+=size}
+   seen.add(key)
+  }).catch(()=>count.unavailable++).finally(()=>tasks.delete(task))
+  tasks.add(task)
+ })
+ return async()=>{
+  await Promise.all([...tasks])
+  if(forbidden)throw Error('Unexpected provider')
+  return {...count}
+ }
+}
+
+function observe({globe}){
+ localStorage.setItem('3dair.overview',globe?'on':'off')
+ const q=window.measureFlight={}
+ const now=()=>performance.now()
+ const percentile=(a,p)=>a.length?a.toSorted((x,y)=>x-y)[Math.ceil(a.length*p)-1]:null
+ let last,frames,seen,peak,heap,start,quiet
+ q.reset=()=>{
+  start=now()
+  last=quiet=q.ready=null
+  peak=heap=0
+  seen=new WeakMap()
+  frames=[]
+ }
+ q.reset()
+ start=0
+ function tick(){
+  requestAnimationFrame(tick)
+  const {world:w,active:a}=window.airQA??{}
+  if(!w?.scene)return
+  if(!q.bound){
+   q.bound=true
+   const render=w.aircraft.render
+   w.aircraft.render=function(...args){
+    const value=render.apply(this,args)
+    if(airQA.active?.flying)q.aircraft??=now()
+    return value
+   }
+  }
+  const t=now(),s=w.surface,m=w.photo,o=w.overview
+  peak=Math.max(peak,s?.memoryBytes??m?.totalMemoryUsageInBytes??0)
+  heap=Math.max(heap,performance.memory?.usedJSHeapSize??0)
+  for(const token of w.activity?.main??[])if(!seen.has(token))seen.set(token,t-start)
+  if(!a?.flying||a.progress<1||!w.last)return
+  if(last)frames.push(t-last)
+  last=t
+  const aligned=Math.abs(((w.target.a-w.cam.a+540)%360)-180)<.05
+  const complete=m?m.tilesLoaded&&!m.statistics.numberOfPendingRequests&&!m.statistics.numberOfTilesProcessing:s?.settled
+  const overhead=globe?o?.active&&o.settled:!o?.active
+  if(!aligned||!complete||!overhead||!w.activity?.main.size)quiet=q.ready=null
+  else quiet??=t
+  if(quiet&&t-quiet>=550)q.ready=quiet-start
+ }
+ requestAnimationFrame(tick)
+ q.read=()=>{
+  const w=airQA.world,scene=w.scene
+  const gl=w.aircraft.renderer.getContext()
+  const debug=gl.getExtension('WEBGL_debug_renderer_info')
+  const activity=w.activity?.read()
+  const times=Array.from(w.activity?.main??[],t=>seen.get(t)).filter(Number.isFinite)
+  const detail95=times.length===activity?.main?percentile(times,.95):null
+  const stats=scene.stats
+  const gpu=stats&&{
+   wasmBytes:stats.wasmBytes,readMs:stats.wasmRead,compileMs:stats.wasmCompile,pipelineMs:stats.shaderSetup,
+   uploadedBytes:stats.uploaded,uniformBytes:stats.uniformBytes,maxTransfer:stats.maxTransfer,
+   peakBufferAndTextureBytes:stats.peakBytes,draws:stats.draws,timedPasses:stats.passes?.length
+  }
+  return {engine:w.engine,elapsed:now()-start,settled:q.ready,firstAircraft:q.aircraft,detail95,
+   activeGlobe:!!w.overview?.active,radius:w.overview?.radiusScale,paint:w.aircraft.painted,
+   buffer:[scene.drawingBufferWidth??scene.canvas.width,scene.drawingBufferHeight??scene.canvas.height],
+   camera:{a:w.cam.a,e:w.cam.e,z:w.cam.z},clearance:w.last.agl,
+   renderer:debug?gl.getParameter(debug.UNMASKED_RENDERER_WEBGL):null,
+   frameMedian:percentile(frames,.5),frame95:percentile(frames,.95),worst:percentile(frames,1),
+   long:frames.filter(x=>x>=50),frames:frames.length,peakScene:peak||null,peakHeap:heap||null,
+   activity,newTiles:activity&&activity.main-activity.reused-activity.again,
+   credits:!!document.getElementById('credits')?.innerText,failed:w.surface?.failed??w.failedTiles??0,
+   lost:w.lost,gpu}
+ }
+}
+
+export async function visit(browser,origin,job){
+ const photo=job.engine==='cesium'
+ const page=await browser.newPage({viewport:{width:1536,height:864},deviceScaleFactor:1})
+ const totals=traffic(page.context(),photo)
+ const result={...job,load:loadavg(),browser:browser.version(),phases:{}}
+ let prior,errors=0
+ page.on('pageerror',()=>errors++)
+ const record=async(name,settle=true)=>{
+  if(settle)await page.waitForFunction(()=>measureFlight.ready,null,{timeout:70000})
+  const p=await page.evaluate(()=>measureFlight.read())
+  const count=await totals()
+  p.net=networkDelta(count,prior)
+  prior=count
+  if(errors||p.engine!==job.engine||p.lost||p.failed||p.net.failed||
+   !p.credits||!p.paint||p.activeGlobe!==job.globe||job.globe&&p.radius!==1||
+   p.buffer.join()!==(job.resolution==='4k'?'3840,2160':'1920,1080')||
+   /swiftshader|llvmpipe|software rasterizer/i.test(p.renderer))throw Error('Invalid scene')
+  if(settle&&(!p.detail95||!p.firstAircraft))throw Error('Incomplete measurement')
+  if(name==='play')p.mbPerMinute=.06*p.net.bytes/p.elapsed
+  result.phases[name]=p
+  return p
+ }
+ try{
+  await page.addInitScript(observe,job)
+  const url='/?replay='+cameras[job.city]+'&pause=1&weather=off&sun=day&tiles=1&globeRadius=1'+
+   '&resolution='+job.resolution+'&engine='+job.engine+'&terrain='+(photo?'photo':'terrain')
+  await page.goto(origin+url,{waitUntil:'domcontentloaded'})
+  await record('entry')
+  if(job.engine==='webgpu'){
+   result.adapter=await page.evaluate(async()=>{
+    const a=await navigator.gpu.requestAdapter({powerPreference:'high-performance'})
+    return {vendor:a.info.vendor,architecture:a.info.architecture,software:a.info.isFallbackAdapter}
+   })
+   if(result.adapter.software)throw Error('Software adapter')
+  }
+  for(const [phase,direction] of [['turn','away'],['return','back']]){
+   await page.evaluate(()=>document.getElementById('tileTest').addEventListener('click',measureFlight.reset,{once:true,capture:true}))
+   await page.locator('#tileTest').click()
+   if((await record(phase)).activity.phase!==direction)throw Error('Turn unavailable')
+  }
+  await page.keyboard.press('t')
+  await page.waitForFunction(()=>!airQA.world.activity)
+  await page.evaluate(()=>measureFlight.reset())
+  await page.waitForTimeout(4000)
+  await record('idle',false)
+  await page.evaluate(()=>document.getElementById('pause').addEventListener('click',measureFlight.reset,{once:true,capture:true}))
+  await page.locator('#pause').click()
+  await page.waitForFunction(()=>!airQA.active.paused)
+  await page.waitForTimeout(8000)
+  await record('play',false)
+  return result
+ }finally{await page.close()}
+}
+
+// The test build exposes the same object as the local development server.
+// Use the regular production chunks. Public inputs stay in their original
+// directory, including the fleet, instead of copying them for every test.
+export async function serve(dir){
+ process.env.AIR_WEBGPU='1'
+ const {build,preview}=await import('vite')
+ const qa={name:'flight-counters',enforce:'pre',transform(source,id){
+  if(!id.endsWith('/src/main.js'))return
+  const needle='if(import.meta.env.DEV)window.airQA'
+  if(!source.includes(needle))throw Error('No flight inspection point')
+  return source.replace(needle,'window.airQA')
+ }}
+ const options={build:{outDir:dir,copyPublicDir:false},logLevel:'error'}
+ await build({...options,plugins:[qa]})
+ for(const entry of readdirSync('public',{withFileTypes:true})){
+  const from=resolve('public',entry.name),to=resolve(dir,entry.name)
+  if(entry.isDirectory())symlinkSync(from,to,'junction')
+  else copyFileSync(from,to)
+ }
+ return preview({...options,preview:{host:'127.0.0.1',port:5183,strictPort:true}})
+}
+
+async function compare(){
+ const jobs=schedule(process.argv.slice(2))
+ if(!jobs.some(j=>j.engine==='cesium'))process.env.CESIUM_PREVIEW='off'
+ await compile()
+ const {chromium}=await import('playwright')
+ const root='.local/qa'
+ mkdirSync(root,{recursive:true})
+ const out=mkdtempSync(resolve(root,'scenery-'))
+ const dir=mkdtempSync(resolve('.local','comparison-build-'))
+ const environment={revision:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
+  platform:platform(),release:release(),cpu:cpus()[0].model,memory:totalmem(),viewport:[1536,864],dpr:1}
+ writeFileSync(resolve(out,'plan.json'),JSON.stringify({environment,jobs},null,2))
+ console.log('Live diagnostics. Reports in',out)
+ let server
+ try{
+  server=await serve(dir)
+  for(const job of jobs){
+   const {round,city,resolution,globe,engine}=job
+   const label=[round,city,resolution,globe?'globe':'hidden',engine].join('-')
+   const file=resolve(out,label+'.json')
+   console.log('Starting',label)
+   let browser
+   try{
+    const executablePath=process.env.BROWSER
+    browser=await chromium.launch({executablePath,channel:executablePath?undefined:'chromium',headless:true,
+     args:['--enable-gpu','--mute-audio',...(platform()==='darwin'?['--use-angle=metal']:[])]})
+    const result=await visit(browser,'http://127.0.0.1:5183',job)
+    writeFileSync(file,JSON.stringify(result,null,2))
+    const {entry,turn,return:back,play}=result.phases
+    console.table({entry,turn,back,play},['settled','detail95','frameMedian','frame95','peakScene','mbPerMinute'])
+   }catch{
+    // Browser exceptions can contain signed URLs. Never write their text.
+    writeFileSync(file,JSON.stringify({...job,invalid:true}))
+    throw Error('No valid result for '+label+'. Check hardware acceleration, access, credits and coverage.')
+   }finally{await browser?.close()}
+  }
+ }finally{
+  await server?.close()
+  rmSync(dir,{recursive:true,force:true})
+ }
+}
+
+if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1]))await compare()
