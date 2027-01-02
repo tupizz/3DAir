@@ -15,6 +15,46 @@ Time starts at navigation and includes the camera descent. Settlement starts whe
 
 Open Scenery used about 90% fewer bytes for the initial Manhattan scene. Its worker took longer to finish and the building shapes and materials are simpler. One additional run per engine verified 3840 × 2160 buffers. Four times as many pixels did not translate into a fourfold increase in scenery traffic.
 
+### Open Scenery archive ranges
+
+These are observations from a busy Mac with live sources.
+I did not check CPU headroom, heat, swap activity or drawing speed before and after each flight.
+The tests cannot separate a change in flight time from a change in machine load or network speed.
+The independent range test checks whether requests overlap.
+
+I compared the [building reader](EARTH.md#how-much-work-fits-in-a-frame) on an Apple M5 Max with 128 GiB, Brave 159.0.8154.113 and Metal.
+I used the [Manhattan and Newark replays](PERFORMANCE.md#start-with-one-turn), daylight, weather off, a 1536 × 864 CSS viewport, 1920 × 1080 buffers and the 1× globe.
+Each row gives medians from three fresh browser sessions.
+I reversed the order in the middle pair.
+The Mac was busy, with one-minute load averages from 59 to 415 at startup.
+Live sources and the camera descent varied between visits.
+
+| Flight | Active cells, HTTP cache | Descent ends | Both views settled | Initial scenery | Turn 180° | Return | Playback median | Playback p95 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Manhattan | 3, default | 6.61 s | 17.08 s | 20.57 MB | 3.41 s | 0.76 s | 16.6 ms | 20.1 ms |
+| Manhattan | 6, no-store | 5.54 s | 10.72 s | 20.62 MB | 3.01 s | 0.76 s | 16.5 ms | 21.3 ms |
+| Newark | 3, default | 4.87 s | 8.45 s | 13.54 MB | 4.66 s | 0.76 s | 16.7 ms | 19.7 ms |
+| Newark | 6, no-store | 4.95 s | 8.29 s | 13.67 MB | 4.59 s | 0.76 s | 16.5 ms | 21.8 ms |
+
+Each return reused all 180 original Manhattan items or all 212 original Newark items, with no new scenery requests.
+Both versions stopped drawing during the four-second pause.
+The playback columns measure frame intervals over eight seconds.
+The wait in Manhattan was shorter with the new reader in all three pairs.
+One of the three Newark visits was slower, 11.25 s against 8.45 s.
+Playback p95 rose by 1.2 ms in Manhattan and 2.1 ms in Newark.
+Three other visits had a failed request and missing trees.
+I kept those attempts out of the medians and repeated them.
+Playwright lacked some size information for up to five responses per visit.
+Treat those byte counts as lower bounds for completed responses.
+
+In a separate instrumented Manhattan series, the median fell from 15.49 s to 10.99 s when only the archive requests skipped the HTTP cache.
+With six cells and the same cache policy it fell to 9.01 s.
+Raising the limit alone did not give that result.
+I opened the replay twice in one browser session per version.
+Both versions fetched 41 archive ranges again on the second visit, about 11.07 MB.
+A browser that can cache those ranges could transfer more on repeat visits with this change.
+Other GPUs and browsers remain untested.
+
 ### Turning at Newark
 
 One [low approach at 348 seconds](http://127.0.0.1:5183/?replay=UAL441&t=348&elevation=8&bearing=0&weather=off&sun=day&pause=1&resolution=1080p&engine=cesium&tiles=1) per setting used the same 1080p setup. After the scene settled, both engines stopped drawing ground and requested zero scenery during four seconds of idle time. The 1× globe also stopped drawing when hidden and reopened successfully.

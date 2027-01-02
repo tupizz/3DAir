@@ -53,6 +53,30 @@ test('the remote reader requires an exact byte range and rejects whole archives'
  assert.equal(requested,'bytes=80-87')
 })
 
+test('archive ranges skip the HTTP cache and cancel independently on a turn',async()=>{
+ const requests=[],bytes=[]
+ const source=buildingSource('https://example.invalid/city',async (url,init)=>{
+  const request=new Request(url,init)
+  requests.push(request)
+  if(request.headers.get('range')==='bytes=8-15')return new Promise((resolve,reject)=>{
+   request.signal.addEventListener('abort',()=>reject(request.signal.reason),{once:true})
+  })
+  return new Response(new Uint8Array([3,1,4]),{status:206,headers:{etag:'"v1"'}})
+ },n=>bytes.push(n))
+ const away=new AbortController()
+ const stale=source.getBytes(8,8,away.signal)
+ const visible=source.getBytes(20,3)
+ away.abort()
+ await assert.rejects(stale,{name:'AbortError'})
+ const {data,etag}=await visible
+ assert.deepEqual(new Uint8Array(data),new Uint8Array([3,1,4]))
+ assert.equal(etag,'"v1"')
+ assert.deepEqual(bytes,[3])
+ assert.deepEqual(requests.map(r=>[r.headers.get('range'),r.cache]),[
+  ['bytes=8-15','no-store'],['bytes=20-22','no-store']
+ ])
+})
+
 test('mapped material, paint and floor count take priority over a regional facade',async()=>{
  const {facade}=await import('../src/earth/architecture.js')
  const tagged=facade({height:44,min_height:4,num_floors:10,facade_material:'brick',facade_color:'#7b4031'},900)

@@ -62,6 +62,12 @@ The following limits reflect this viewer's cameras and data.
    [Coverage](../src/earth/coverage.js) can tighten the height bounds as the survey arrives.
 2. Request the nearest visible building cells below 5,200 m above ground.
    Each view considers at most 32 cells within a range of 4.2 to 8 km.
+   The two cameras share six active building jobs, with the main view first.
+   The [archive reader](../src/earth/buildings.js) asks for exact byte ranges with `cache: 'no-store'`.
+   [Chromium’s HTTP cache](https://chromium.googlesource.com/chromium/src/+/main/net/http/http_cache.cc#1494) can queue simultaneous ranges for one archive.
+   PMTiles still shares its index and both views reuse loaded cells.
+   A new flight or an eviction can require another read.
+   See the [measurements](VERIFICATION.md#open-scenery-archive-ranges).
    Below 2,500 m, the canopy adds at most ten cells for the main camera and five for the inset, with a cap of 16,000 crowns per cell.
    The two views share resident data.
 3. In [one worker](../src/earth/earth-worker.js), decode current raster and vector requests and build the buffers.
