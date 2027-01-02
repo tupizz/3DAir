@@ -9,8 +9,8 @@ import {resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 
 const release='1.100.1'
-const revision='1f4cc2a320826225ce71475d63b829f997b52170'
-const digest='36f075b1a62f211cd0dc21c97285ea9ca8a24f44aa693f3abbfb0464199354bf'
+const revision='abc05f798ea144575eaa2eca11d3f9de54a778f0'
+const digest='100f96ecc4e1ca802ac2eed0d213809be966bb19d0113277be9da9ff134a2db2'
 const source='tools/webgpu/scenery.rs'
 export const artifact='.local/scenery-engine.wasm'
 

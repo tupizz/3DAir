@@ -51,3 +51,58 @@ test('an experimental link never requests photo tiles on a regular build',async(
  }
  assert.equal(readDisplay(new URLSearchParams('engine=cesium'),{getItem:()=>null}).engine,'cesium')
 })
+
+test('the Rust scheduler bounds writes, splits large cells and skips cancelled entries',compiled,async()=>{
+ const core=await instantiateCore(readFileSync('.local/scenery-engine.wasm'))
+ const tasks=[
+  {size:64,priority:2},{size:200,priority:1},{size:36,priority:0},{size:0,priority:0}
+ ]
+ const chunks=[]
+ for(let frame=0;frame<4;frame++){
+  let issued=0
+  core.upload(tasks,88,(index,n)=>{
+   assert.ok(n>0&&n<=tasks[index].size&&n%4===0)
+   issued+=n;tasks[index].size-=n
+   chunks.push([frame,index,n])
+  })
+  assert.ok(issued<=88)
+ }
+ assert.deepEqual(chunks,[[0,2,36],[0,1,52],[1,1,88],[2,1,60],[2,0,28],[3,0,36]])
+ assert.equal(tasks.reduce((s,t)=>s+t.size,0),0)
+})
+
+test('a cancelled transfer releases its partial input and cannot become visible',async()=>{
+ const {Transfers}=await import('../src/webgpu/transfers.js')
+ const dropped=[],writes=[]
+ const queue=new Transfers({upload(tasks,bytes,copy){copy(0,Math.min(tasks[0].size,bytes))}})
+ const abort=new AbortController()
+ const promise=queue.add({size:128,write:(at,n)=>writes.push([at,n]),release:()=>dropped.push(true)},1,abort.signal)
+ queue.flush(48)
+ assert.equal(queue.pending,1)
+ abort.abort()
+ await assert.rejects(promise,{name:'AbortError'})
+ assert.equal(queue.pending,0)
+ queue.flush(48)
+ assert.deepEqual(writes,[[0,48]])
+ assert.deepEqual(dropped,[true])
+})
+
+test('a row too large for the remaining budget leaves room for other tiles',compiled,async()=>{
+ const core=await instantiateCore(readFileSync('.local/scenery-engine.wasm'))
+ const writes=[]
+ core.upload([{size:8192,alignment:2048,priority:0},{size:4096,priority:1}],4095,(i,n)=>writes.push([i,n]))
+ assert.deepEqual(writes,[[0,2048],[1,2044]])
+})
+
+test('disposing pending requests also rejects work that was cancelled before submission',async()=>{
+ const {Transfers}=await import('../src/webgpu/transfers.js')
+ const queue=new Transfers({upload(){assert.fail('nothing may be submitted')}})
+ let freed=0
+ const make=()=>({size:12,release:()=>freed++})
+ await assert.rejects(queue.add(make(),1,AbortSignal.abort()),{name:'AbortError'})
+ const requests=[queue.add(make(),0),queue.add(make(),1)]
+ queue.dispose()
+ await Promise.all(requests.map(p=>assert.rejects(p,{name:'AbortError'})))
+ assert.equal(freed,3)
+ assert.equal(queue.pending,0)
+})

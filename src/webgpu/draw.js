@@ -1,6 +1,7 @@
 import {Matrix4,Vector3} from 'three'
 import {Resources} from './resources.js'
 import {surfaceShader} from './shaders.js'
+import {PassTimes} from './timing.js'
 
 const depthFormat='depth32float'
 function vertex(format,arrayStride,shaderLocation){
@@ -70,7 +71,7 @@ export class ViewPass{
   this.objects=this.uniform(this.data.byteLength)
   this.groups=new WeakMap()
  }
- record(encoder,destination,scene,view,light){
+ record(encoder,destination,scene,view,light,name='ground'){
   const {device,stats,core,resources,programs,frameData}=this
   const {camera}=view
   camera.projectionMatrix.toArray(frameData)
@@ -98,7 +99,8 @@ export class ViewPass{
   if(bytes)device.queue.writeBuffer(this.objects,0,this.data.buffer,0,bytes)
   stats.uniformBytes+=bytes+frameData.byteLength
   const viewColor=this.msaa?.createView()??destination
-  const pass=encoder.beginRenderPass({label:'Open terrain',
+  const timestampWrites=this.timer?.begin(name)
+  const pass=encoder.beginRenderPass({label:'Open terrain',timestampWrites,
    colorAttachments:[{view:viewColor,resolveTarget:this.msaa?destination:undefined,loadOp:'clear',
     clearValue:{r:.6,g:.76,b:.91,a:1},storeOp:this.msaa?'discard':'store'}],
    depthStencilAttachment:{view:this.depth.createView(),depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'store'}
@@ -116,6 +118,7 @@ export class ViewPass{
    draw:(count,instances)=>{pass.drawIndexed(count,instances);stats.draws++}
   })
   pass.end()
+  this.timer?.end(encoder,timestampWrites)
  }
  releaseTargets(){
   this.msaa?.destroy();this.depth?.destroy()
@@ -129,7 +132,9 @@ export class ViewPass{
 }
 
 export function createBackend(device,format,programs,core){
- const stats={buffers:0,textures:0,uploaded:0,uniformBytes:0,residentBytes:0,peakBytes:0,mipmapDraws:0,draws:0}
+ const stats={buffers:0,textures:0,uploaded:0,writes:0,patchBytes:0,uploadFrames:0,maxTransfer:0,
+  uniformBytes:0,residentBytes:0,peakBytes:0,mipmapDraws:0,draws:0}
  const resources=new Resources(device,stats)
- return {device,core,format,programs,resources,stats}
+ const timer=device.features.has('timestamp-query')?new PassTimes(device,stats):null
+ return {device,core,format,programs,resources,stats,timer}
 }

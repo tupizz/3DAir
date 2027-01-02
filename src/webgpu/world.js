@@ -2,12 +2,16 @@ import {FlightWorld as OpenFlight} from '../open/world.js'
 import {OpenSurface} from '../earth/open.js'
 import {instantiateCore} from './core.js'
 import {createBackend,pipelines,ViewPass} from './draw.js'
+import {Transfers} from './transfers.js'
+
+const uploadBudget=4*1024*1024
 
 async function acquire(){
  if(!navigator.gpu)throw Error('WebGPU is unavailable')
  const adapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'})
  if(!adapter||adapter.info?.isFallbackAdapter)throw Error('No hardware WebGPU adapter')
- const device=await adapter.requestDevice()
+ const requiredFeatures=window.airQA&&adapter.features.has('timestamp-query')?['timestamp-query']:[]
+ const device=await adapter.requestDevice({requiredFeatures})
  try{
   const format=navigator.gpu.getPreferredCanvasFormat()
   const start=performance.now()
@@ -30,6 +34,39 @@ class Surface extends OpenSurface{
  constructor(service,options,backend){
   super(service,options)
   this.coverage=backend.core.coverage
+  this.transfers=new Transfers(backend.core)
+  this.priority=new WeakMap()
+  this.stats=backend.stats
+  for(const store of [this.land,this.city]){
+   const load=store.load
+   store.load=async(tile,signal)=>{
+    const item=await load(tile,signal)
+    if(signal.aborted)return item
+    return backend.resources.prepare(item,this.transfers,this.priority.get(tile)??4,signal)
+   }
+  }
+ }
+ plan(...args){
+  const plan=super.plan(...args)
+  // The north-up camera can borrow every main-view resource. Keep its
+  // smaller queue behind the nearest visible layer of the main camera.
+  const inset=args[4]>0
+  if(!inset)this.priority=new WeakMap()
+  const queues=[plan.first,plan.detail,plan.buildings]
+  for(const [index,tiles] of queues.entries()){
+   for(const tile of tiles)if(!this.priority.has(tile))this.priority.set(tile,(inset?2:0)+index)
+  }
+  return plan
+ }
+ flush(){
+  const n=this.transfers.flush(uploadBudget)
+  if(!n)return
+  this.stats.uploadFrames++
+  this.stats.maxTransfer=Math.max(n,this.stats.maxTransfer)
+ }
+ dispose(){
+  this.transfers.dispose()
+  super.dispose()
  }
  render(renderer,view,inset,sun){
   const scene=this.scene
@@ -73,6 +110,7 @@ class GroundRenderer{
   const encoder=this.device.createCommandEncoder()
   this.main.record(encoder,this.context.getCurrentTexture().createView(),scene,view,sun)
   this.device.queue.submit([encoder.finish()])
+  this.timer?.submitted()
  }
  draw(surface,view){
   if(!view)return
@@ -86,6 +124,7 @@ class GroundRenderer{
  dispose(){
   this.release()
   this.main.dispose()
+  this.timer?.dispose()
   this.context.unconfigure()
   this.target.remove()
   this.device.destroy()
@@ -105,4 +144,8 @@ export class FlightWorld extends OpenFlight{
  }
  createRenderer(renderer){return new GroundRenderer(this.backend,renderer,this.atmo)}
  createSurface(options){return new Surface(this.service,options,this.backend)}
+ draw(...args){
+  if(this.ready&&!this.lost&&!document.hidden)this.surface?.flush()
+  super.draw(...args)
+ }
 }

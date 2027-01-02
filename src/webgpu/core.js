@@ -7,7 +7,7 @@ import {radius,terrainCeiling} from '../earth/geodesy.js'
 // both cameras, the worker and the residency tracker agree on reuse.
 export async function instantiateCore(bytes){
  const tiles=new Map(),path=[]
- let frame=0,current,commands,pass,buffer,words,values
+ let frame=0,current,commands,pass,buffer,words,values,transfers,copy
  const memory=()=>{
   if(buffer===wasm.memory.buffer)return
   buffer=wasm.memory.buffer
@@ -62,6 +62,16 @@ export async function instantiateCore(bytes){
     words[i++]=instances
    }
   },
+  jobs(pointer){
+   memory()
+   let i=pointer/4
+   for(const {size,priority,alignment=4} of transfers){
+    words[i++]=size
+    words[i++]=priority
+    words[i++]=alignment
+   }
+  },
+  write:(id,n)=>copy(id,n),
   pipeline:id=>pass.pipeline(id),
   bind:id=>pass.bind(id),
   draw_indexed:(count,instances)=>pass.draw(count,instances)
@@ -79,7 +89,11 @@ export async function instantiateCore(bytes){
   }
   return plan
  }}
- return {coverage,draw(items,encoder){
+ return {coverage,upload(items,budget,write){
+  if(!items.length||budget<4)return
+  transfers=items;copy=write
+  try{wasm.upload(items.length,budget)}finally{transfers=copy=null}
+ },draw(items,encoder){
   if(!items.length)return
   commands=items;pass=encoder
   let pipelines=0

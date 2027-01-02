@@ -34,7 +34,25 @@ export class Resources{
   this.stats.peakBytes=Math.max(this.stats.peakBytes,this.stats.residentBytes)
   return record
  }
- geometry(g){
+ async prepare(item,transfers,priority,signal){
+  if(!item.mesh)return item
+  const failed=new AbortController()
+  const active=AbortSignal.any([signal,failed.signal])
+  const pending=[]
+  const schedule=source=>pending.push(transfers.add(source,priority,active))
+  try{
+   this.geometry(item.mesh.geometry,schedule)
+   if(item.map)this.imagery(item.map,null,schedule)
+   await Promise.all(pending)
+   return item
+  }catch(error){
+   failed.abort()
+   await Promise.allSettled(pending)
+   item.dispose()
+   throw error
+  }
+ }
+ geometry(g,schedule){
   if(this.cache.has(g))return this.cache.get(g)
   const {position,uv,slope,wall,paint}=g.attributes
   const attributes=wall?[position.array,uv.array,wall.array,paint.array]:[position.array,uv.array,slopes(slope.array)]
@@ -44,10 +62,20 @@ export class Resources{
    const buffer=this.device.createBuffer({size,usage:usage|GPUBufferUsage.COPY_DST})
    const source=size===data.byteLength?data:new Uint8Array(size)
    if(source!==data)source.set(new Uint8Array(data.buffer,data.byteOffset,data.byteLength))
-   this.device.queue.writeBuffer(buffer,0,source)
+   const write=(at,n)=>{
+    this.device.queue.writeBuffer(buffer,at,source.buffer,source.byteOffset+at,n)
+    this.stats.uploaded+=n
+    this.stats.writes++
+   }
+   if(schedule)schedule({size,write})
+   else{
+    // A temporary patch closes the gap around an incomplete child.
+    // This small grid borrows the parent's already resident image.
+    write(0,size)
+    this.stats.patchBytes+=size
+   }
    bytes+=size
    this.stats.buffers++
-   this.stats.uploaded+=size
    return buffer
   }
   const vertices=attributes.map(a=>upload(a,GPUBufferUsage.VERTEX))
@@ -73,17 +101,28 @@ export class Resources{
    this.stats.mipmapDraws++
   }
  }
- imagery(source,encoder){
+ imagery(source,encoder,schedule){
   if(this.cache.has(source))return this.cache.get(source)
   const {width,height}=source.image
   const mipLevelCount=1+Math.floor(Math.log2(Math.max(width,height)))
   const size=[width,height]
   const texture=this.device.createTexture({size,mipLevelCount,format:'rgba8unorm',
    usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.RENDER_ATTACHMENT})
-  this.device.queue.copyExternalImageToTexture({source:source.image},{texture},size)
+  const alignment=width*4,total=height*alignment
+  const write=(at,n)=>{
+   const origin=[0,at/alignment]
+   this.device.queue.copyExternalImageToTexture({source:source.image,origin},{texture,origin},[width,n/alignment])
+   this.stats.uploaded+=n
+   this.stats.writes++
+   if(at+n===total){
+    const commands=encoder??this.device.createCommandEncoder()
+    this.mipmaps(commands,texture)
+    if(!encoder)this.device.queue.submit([commands.finish()])
+   }
+  }
+  if(schedule)schedule({size:total,alignment,write})
+  else write(0,total)
   this.stats.textures++
-  this.stats.uploaded+=width*height*4
-  this.mipmaps(encoder,texture)
   const bytes=Math.ceil(width*height*16/3)
   return this.own(source,{bytes,texture,view:texture.createView(),release:()=>texture.destroy()})
  }
