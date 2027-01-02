@@ -100,6 +100,11 @@ Report incomplete visits and software adapters separately.
 
 Rust selects tiles, schedules transfers and issues indexed draws through a WebGPU bridge.
 JavaScript keeps the replay, open data worker, coverage while tiles load and browser resource handles.
+Each Wasm instance keeps a quadtree of the fixed cell bounds.
+The bridge sends new height ranges before traversal and reads the visible nodes in one postorder batch per selection.
+Each pass still checks its camera, projection, pixel threshold and zoom policy.
+Open Scenery resolves the result against the currently available imagery.
+When a cell ages out, its slot can be reused only after its children and resident layers have gone.
 The module has no package dependencies.
 The [GPL client source](../tools/webgpu/scenery.rs) started at [abc05f7](https://github.com/tupizz/3DAir/blob/abc05f798ea144575eaa2eca11d3f9de54a778f0/tools/webgpu/scenery.rs).
 The experimental branch keeps the matching source and bridge together so changes to their shared data layout travel in one commit.

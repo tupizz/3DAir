@@ -3,6 +3,8 @@
 //! This module walks the quadtree, budgets uploads and records draws for each camera.
 //! All calls into the host are synchronous. The host never retains a pointer.
 
+use std::cell::RefCell;
+
 type Vec3 = [f64; 3];
 
 #[repr(C)]
@@ -32,14 +34,83 @@ struct Tile {
     east: Vec3,
     north: Vec3,
     width: f64,
-    low: f64,
-    high: f64,
+    imagery_limit: f64,
 }
 
 #[derive(Clone, Copy)]
 struct Survey {
     low: f64,
     high: f64,
+}
+
+#[derive(Default)]
+struct Cell {
+    tile: Tile,
+    survey: Option<Survey>,
+    children: [u32; 4],
+    used: u32,
+}
+
+#[repr(C)]
+struct Visible {
+    index: u32,
+    children: u32,
+    range: f64,
+    pixels: f64,
+}
+
+// Index zero is the parent of the world and the empty child sentinel.
+// Slots stay stable across Vec growth. Only retired leaves can be reused.
+struct Tree {
+    cells: Vec<Cell>,
+    free: Vec<u32>,
+    result: Vec<Visible>,
+    frame: u32,
+}
+
+thread_local! {
+    static TREE: RefCell<Tree> = RefCell::new(Tree {
+        cells: vec![Cell::default()],
+        free: Vec::new(),
+        result: Vec::new(),
+        frame: 0,
+    });
+}
+
+impl Tree {
+    fn child(&mut self, parent: u32, x: u32, y: u32, z: u32) -> u32 {
+        let quadrant = ((y & 1) * 2 + (x & 1)) as usize;
+        let mut index = self.cells[parent as usize].children[quadrant];
+        if index == 0 {
+            index = self.free.pop().unwrap_or_else(|| {
+                self.cells.push(Cell::default());
+                (self.cells.len() - 1) as u32
+            });
+            let cell = &mut self.cells[index as usize];
+            cell.survey = None;
+            unsafe { tile(index, parent, x, y, z, &mut cell.tile) };
+            self.cells[parent as usize].children[quadrant] = index;
+        }
+        self.cells[index as usize].used = self.frame;
+        index
+    }
+
+    fn prune(&mut self, parent: usize) {
+        for (quadrant, index) in self.cells[parent].children.into_iter().enumerate() {
+            if index == 0 {
+                continue;
+            }
+            self.prune(index as usize);
+            let cell = &self.cells[index as usize];
+            if self.frame.wrapping_sub(cell.used) > 180
+                && cell.children == [0; 4]
+                && unsafe { retire(index) } != 0
+            {
+                self.cells[parent].children[quadrant] = 0;
+                self.free.push(index);
+            }
+        }
+    }
 }
 
 #[repr(C)]
@@ -61,9 +132,10 @@ struct Transfer {
 #[link(wasm_import_module = "scene")]
 unsafe extern "C" {
     fn camera(out: *mut Camera);
-    fn tile(x: u32, y: u32, z: u32, out: *mut Tile);
-    fn imagery_zoom(z: u32, scale: f64) -> u32;
-    fn visible(z: u32, range: f64, pixels: f64, children: u32);
+    fn tile(index: u32, parent: u32, x: u32, y: u32, z: u32, out: *mut Tile);
+    fn retire(index: u32) -> u32;
+    fn imagery_zoom(index: u32, scale: f64) -> u32;
+    fn visible(items: *const Visible, count: usize);
     fn meshes(out: *mut Draw);
     fn pipeline(id: u32);
     fn bind(id: u32);
@@ -76,35 +148,34 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+#[derive(Clone, Copy)]
+struct Policy {
+    min_zoom: u32,
+    city: bool,
+    regional: bool,
+}
+
 impl Camera {
     fn visit(
         &self,
-        x: u32,
-        y: u32,
-        z: u32,
-        min_zoom: u32,
-        city: bool,
+        tree: &mut Tree,
+        parent: u32,
+        [x, y, z]: [u32; 3],
+        policy: Policy,
         ancestor: Option<Survey>,
     ) -> bool {
-        let mut t = Tile::default();
-        unsafe { tile(x, y, z, &mut t) };
+        let index = tree.child(parent, x, y, z);
+        let cell = &tree.cells[index as usize];
+        let t = &cell.tile;
         let w = t.width;
-        let survey = if t.low.is_finite() && t.high.is_finite() {
-            let margin = (w / 40.).min((t.high - t.low) * 0.5).max(8.);
-            Some(Survey {
-                low: t.low - margin,
-                high: t.high + margin,
-            })
-        } else {
-            ancestor
-        };
+        let survey = cell.survey.or(ancestor);
         // Before a measurement arrives, do not assume nearby relief
         // stops at the ground height directly under the aircraft.
         let Survey { low, high: top } = survey.unwrap_or(Survey {
             low: -500.,
             high: self.ceiling,
         });
-        let high = if city { top + 550. } else { top };
+        let high = if policy.city { top + 550. } else { top };
         let mid = (low + high) * 0.5;
         let center: Vec3 = std::array::from_fn(|i| t.center[i] + t.normal[i] * mid);
         let curvature = w * w / (4. * self.radius);
@@ -154,13 +225,23 @@ impl Camera {
         let pixels = self.resolution * w / range.max(60.);
         let mut children = 0;
         if z < 24
-            && (z < min_zoom
+            && (z < policy.min_zoom
                 || pixels > self.threshold
                     && (!probe || z < 12)
-                    && z < unsafe { imagery_zoom(z, pixels / self.threshold) })
+                    && z < if policy.regional && t.imagery_limit > 0. {
+                        t.imagery_limit as u32
+                    } else {
+                        unsafe { imagery_zoom(index, pixels / self.threshold) }
+                    })
         {
             for i in 0..4 {
-                if self.visit(x * 2 + i % 2, y * 2 + i / 2, z + 1, min_zoom, city, survey) {
+                if self.visit(
+                    tree,
+                    index,
+                    [x * 2 + i % 2, y * 2 + i / 2, z + 1],
+                    policy,
+                    survey,
+                ) {
                     children += 1;
                 }
             }
@@ -169,16 +250,50 @@ impl Camera {
             }
         }
         // Postorder gives the host a complete subtree or nothing.
-        unsafe { visible(z, range, pixels, children) };
+        tree.result.push(Visible {
+            index,
+            children,
+            range,
+            pixels,
+        });
         true
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn select(min_zoom: u32, city: u32) {
+pub extern "C" fn survey(index: u32, low: f64, high: f64) {
+    TREE.with_borrow_mut(|tree| {
+        let cell = &mut tree.cells[index as usize];
+        cell.survey = if low.is_finite() && high.is_finite() {
+            let margin = (cell.tile.width / 40.).min((high - low) * 0.5).max(8.);
+            Some(Survey {
+                low: low - margin,
+                high: high + margin,
+            })
+        } else {
+            None
+        };
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn select(min_zoom: u32, city: u32, regional: u32) {
     let mut view = Camera::default();
     unsafe { camera(&mut view) };
-    view.visit(0, 0, 0, min_zoom, city != 0, None);
+    TREE.with_borrow_mut(|tree| {
+        tree.frame = tree.frame.wrapping_add(1);
+        tree.result.clear();
+        let policy = Policy {
+            min_zoom,
+            city: city != 0,
+            regional: regional != 0,
+        };
+        view.visit(tree, 0, [0; 3], policy, None);
+        unsafe { visible(tree.result.as_ptr(), tree.result.len()) };
+        if tree.frame % 90 == 0 {
+            tree.prune(0);
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
