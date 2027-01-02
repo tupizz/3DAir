@@ -1,6 +1,6 @@
 import {Matrix4,Vector3} from 'three'
 import {Resources} from './resources.js'
-import {surfaceShader} from './shaders.js'
+import {filterShader,surfaceShader} from './shaders.js'
 import {PassTimes} from './timing.js'
 
 const depthFormat='depth32float'
@@ -24,17 +24,20 @@ export async function pipelines(device,format){
  ]})
  const layout=device.createPipelineLayout({bindGroupLayouts:[main,tile]})
  const module=device.createShaderModule({label:'Open ground and city',code:surfaceShader})
+ const mip=device.createShaderModule({code:filterShader,label:'Imagery downsampling'})
  const variants={}
- await Promise.all([1,4].map(async count=>{
+ const filter=device.createRenderPipelineAsync({layout:'auto',vertex:{module:mip,entryPoint:'screen'},
+  fragment:{module:mip,entryPoint:'downsample',targets:[{format:'rgba8unorm'}]}})
+ const [downsample]=await Promise.all([filter,...[1,4].map(async count=>{
   variants[count]=await Promise.all(layouts.map(([entryPoint,fragment,buffers])=>
    device.createRenderPipelineAsync({layout,label:fragment+' '+count,
     vertex:{module,entryPoint,buffers},fragment:{module,entryPoint:fragment,targets:[{format}]},
     primitive:{cullMode:'back'},multisample:{count},
     depthStencil:{format:depthFormat,depthCompare:'less-equal',depthWriteEnabled:true}
    })))
- }))
+ })])
  const sampler=device.createSampler({magFilter:'linear',minFilter:'linear',mipmapFilter:'linear',maxAnisotropy:8})
- return {main,tile,variants,sampler}
+ return {main,tile,variants,sampler,downsample}
 }
 
 // Keep matrices camera-relative until the last conversion to f32.
@@ -134,7 +137,7 @@ export class ViewPass{
 export function createBackend(device,format,programs,core){
  const stats={buffers:0,textures:0,uploaded:0,writes:0,patchBytes:0,uploadFrames:0,maxTransfer:0,
   uniformBytes:0,residentBytes:0,peakBytes:0,mipmapDraws:0,draws:0}
- const resources=new Resources(device,stats)
+ const resources=new Resources(device,stats,programs.downsample)
  const timer=device.features.has('timestamp-query')?new PassTimes(device,stats):null
  return {device,core,format,programs,resources,stats,timer}
 }

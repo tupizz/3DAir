@@ -15,7 +15,6 @@ async function acquire(){
  try{
   const format=navigator.gpu.getPreferredCanvasFormat()
   const start=performance.now()
-  const program=pipelines(device,format).then(p=>({p,ms:performance.now()-start}))
   const module=fetch('/scenery-engine.wasm').then(async response=>{
    if(!response.ok)throw Error('Missing experimental module')
    const bytes=await response.arrayBuffer()
@@ -23,9 +22,12 @@ async function acquire(){
    const core=await instantiateCore(bytes)
    return {core,bytes:bytes.byteLength,read:read-start,compile:performance.now()-read}
   })
+  const shaderStart=performance.now()
+  const program=pipelines(device,format).then(p=>({p,ms:performance.now()-shaderStart}))
   const [{p,ms},{core,bytes,read,compile}]=await Promise.all([program,module])
   const backend=createBackend(device,format,p,core)
-  Object.assign(backend.stats,{wasmBytes:bytes,wasmRead:read,wasmCompile:compile,shaderSetup:ms})
+  Object.assign(backend.stats,{wasmBytes:bytes,wasmRead:read,wasmCompile:compile,shaderStart,
+   shaderSetup:ms,shaderReady:shaderStart+ms})
   return backend
  }catch(error){device.destroy();throw error}
 }

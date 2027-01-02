@@ -1,5 +1,3 @@
-import {filterShader} from './shaders.js'
-
 const align=n=>Math.ceil(n/4)*4
 function slopes(array){
  // Vertex buffer strides are a multiple of four bytes.
@@ -11,13 +9,11 @@ function slopes(array){
 }
 
 export class Resources{
- constructor(device,stats){
+ constructor(device,stats,filter){
   this.device=device
   this.stats=stats
   this.cache=new Map()
-  const module=device.createShaderModule({code:filterShader,label:'Imagery downsampling'})
-  this.filter=device.createRenderPipeline({layout:'auto',vertex:{module,entryPoint:'screen'},
-   fragment:{module,entryPoint:'downsample',targets:[{format:'rgba8unorm'}]}})
+  this.filter=filter
   this.linear=device.createSampler({magFilter:'linear',minFilter:'linear'})
  }
  own(source,record){
